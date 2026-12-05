@@ -109,7 +109,7 @@ enum PackageSwitch {
 	///   - alternative: The prebuilt MacPorts port replacing a formula, if any.
 	///
 	/// Each selected package is judged on its own chain of dependents first, so one package that cannot be switched does not block the others. Chains that overlap and can all be switched are merged into one group, because they have to move together.
-	static func plan(selected: [PackageUpdate], reverseDependencies: [String: [String]], alternative: (String) -> String?, maximumGroupSize: Int = PackageSwitch.maximumGroupSize) -> Plan {
+	static func plan(selected: [PackageUpdate], reverseDependencies: [String: [String]], obstacle: (String) -> String? = { _ in nil }, alternative: (String) -> String?, maximumGroupSize: Int = PackageSwitch.maximumGroupSize) -> Plan {
 		var plan = Plan()
 		let selectedNames = selected.filter { $0.manager == .homebrew }.map(\.name)
 		
@@ -129,7 +129,9 @@ enum PackageSwitch {
 			if members.count > maximumGroupSize {
 				plan.blocked.append((name, "It would pull in \(members.count) packages (limit \(maximumGroupSize))"))
 			} else if let missing = ([name] + members.subtracting([name]).sorted()).first(where: { port(for: $0) == nil }) {
-				plan.blocked.append((name, missing == name ? "No prebuilt MacPorts equivalent" : "\(missing) depends on it and has no prebuilt MacPorts equivalent"))
+				plan.blocked.append((name, missing == name ? "No MacPorts equivalent" : "\(missing) depends on it and has no MacPorts equivalent"))
+			} else if let held = ([name] + members.subtracting([name]).sorted()).first(where: { obstacle($0) != nil }), let reason = obstacle(held) {
+				plan.blocked.append((name, held == name ? reason.prefix(1).uppercased() + reason.dropFirst() : "\(held), which depends on it, is \(reason)"))
 			} else {
 				viable.append((members, [name]))
 			}

@@ -57,4 +57,30 @@ final class MigrateModelTests: XCTestCase {
 		XCTAssertNil(model.sheet)
 	}
 	
+	func testHiddenFormulaeAreNeitherShownNorSwitched() {
+		let model = makeModel()
+		model.selection = ["wget", "aom"]
+		model.hidden.hide([HeldFormula(formula: "wget", reason: "needed to build x")])
+		XCTAssertEqual(model.visible.map(\.name), ["aom"])
+		XCTAssertEqual(model.selection, ["aom"])
+		XCTAssertEqual(model.selectedSwitchable.map(\.name), ["aom"])
+		XCTAssertEqual(model.switchableCount, 1)
+		XCTAssertEqual(model.hiddenCount, 1)
+		model.onlySwitchable = false
+		XCTAssertEqual(model.visible.map(\.name), ["dotnet", "aom"])
+		model.hidden.unhide(["wget"])
+		XCTAssertEqual(model.visible.map(\.name), ["wget", "dotnet", "aom"])
+	}
+	
+	func testHiddenFormulaeAreRemembered() {
+		let suite = "macportsui-test-\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suite)!
+		defer { defaults.removePersistentDomain(forName: suite) }
+		HiddenFormulae(defaults: defaults).hide([HeldFormula(formula: "cmocka", reason: "needed to build samba")])
+		let reloaded = HiddenFormulae(defaults: defaults)
+		XCTAssertEqual(reloaded.reasons, ["cmocka": "needed to build samba"])
+		reloaded.unhide(["cmocka"])
+		XCTAssertTrue(HiddenFormulae(defaults: defaults).reasons.isEmpty)
+	}
+	
 }

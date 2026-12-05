@@ -45,6 +45,11 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 		}
 		
 		let combined = CommandRunner.runAsAdministrator("/bin/sh", ["-c", Self.script(for: commands, stopFlag: flag.path)])
+		if Self.promptWasCancelled(combined) {
+			let results = commands.map { _ in CommandRunner.Result(status: Failures.promptCancelledStatus, output: Failures.promptCancelledMessage) }
+			onOutput?(Failures.promptCancelledMessage + "\n")
+			return results
+		}
 		let results = Self.splitResults(combined.output, expected: commands.count, fallbackStatus: combined.status)
 		results.forEach { onOutput?($0.output + "\n") }
 		return results
@@ -68,6 +73,11 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 			"stop_tree() { local all=$(tree $1); kill -INT -- -$1 $all 2>/dev/null; local n=0; while [ $n -lt 10 ] && alive $all; do sleep 1; n=$((n+1)); done; kill -KILL -- -$1 $all 2>/dev/null; }",
 			"run_step() { if [ -e \"$stop\" ]; then echo 'Stopped before it ran.'; return 130; fi; \"$@\" 2>&1 & local pid=$!; while alive $pid; do if [ -e \"$stop\" ]; then stop_tree $pid; break; fi; sleep 1; done; wait $pid 2>/dev/null; }"
 		] + steps).joined(separator: "\n")
+	}
+	
+	/// Whether `osascript` failed because the user dismissed the password dialog, so nothing ran.
+	static func promptWasCancelled(_ result: CommandRunner.Result) -> Bool {
+		result.status != 0 && !result.output.contains(exitMarker) && result.output.contains("User canceled") && result.output.contains("(-128)")
 	}
 	
 	/// Splits the combined output of a batch into one result per step.

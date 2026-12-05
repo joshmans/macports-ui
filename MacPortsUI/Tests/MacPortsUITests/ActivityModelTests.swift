@@ -68,7 +68,7 @@ final class ActivityModelTests: XCTestCase {
 	func testCancellingAQueuedJobMeansItNeverRuns() async {
 		let activity = ActivityModel()
 		let recorder = Recorder()
-		activity.enqueue(title: "first", keys: ["a"], success: "ok", command: command("a", recorder))!
+		activity.enqueue(title: "first", keys: ["a"], success: "ok", command: command("a", recorder))
 		let second = activity.enqueue(title: "second", keys: ["b"], success: "ok", command: command("b", recorder))!
 		try? await Task.sleep(nanoseconds: 10_000_000)
 		activity.cancel(second)
@@ -180,6 +180,44 @@ final class ActivityModelTests: XCTestCase {
 		XCTAssertEqual(loaded.first?.title, "20")
 		XCTAssertLessThan(loaded.last!.log.count, ActivityHistory.maximumLogLength + 10)
 		XCTAssertTrue(loaded.last!.log.hasSuffix("END"))
+	}
+	
+	func testPartialSuccessAndItsSummaryAreKept() async {
+		let history = temporaryHistory()
+		let activity = ActivityModel(history: history)
+		activity.enqueue(title: "switch", keys: ["s"], success: "ok") { _, _ in
+			ActionResult(status: 1, output: "log", summary: "Moved to MacPorts (1): a", isPartial: true)
+		}
+		await drain(activity)
+		XCTAssertEqual(activity.jobs.first?.status, .partial)
+		XCTAssertEqual(activity.unseenFailures, 1)
+		let relaunched = ActivityModel(history: history)
+		XCTAssertEqual(relaunched.jobs.first?.status, .partial)
+		XCTAssertEqual(relaunched.jobs.first?.summary, "Moved to MacPorts (1): a")
+	}
+	
+	func testAFailureIsSummarizedFromItsErrorLines() async {
+		let activity = ActivityModel()
+		activity.enqueue(title: "bad", keys: ["b"], success: "ok", command: command("b", Recorder(), status: 1, output: "--->  Building b\nError: Failed to build b\nError: See the log."))
+		await drain(activity)
+		XCTAssertEqual(activity.jobs.first?.summary, "Error: Failed to build b")
+	}
+	
+	func testADismissedPasswordPromptIsNotAFailure() async {
+		let activity = ActivityModel()
+		activity.enqueue(title: "no", keys: ["n"], success: "ok", command: command("n", Recorder(), status: Failures.promptCancelledStatus, output: Failures.promptCancelledMessage))
+		await drain(activity)
+		XCTAssertEqual(activity.jobs.first?.status, .cancelled)
+		XCTAssertEqual(activity.jobs.first?.summary, Failures.promptCancelledMessage)
+		XCTAssertEqual(activity.unseenFailures, 0)
+	}
+	
+	func testHistoryFromBeforeSummariesStillLoads() throws {
+		let history = temporaryHistory()
+		try FileManager.default.createDirectory(at: history.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+		let old = #"[{"id":"8B1F3C0E-0000-4000-8000-000000000001","title":"old","keys":[],"status":"succeeded","log":"x","createdAt":1000}]"#
+		try Data(old.utf8).write(to: history.url)
+		XCTAssertEqual(history.load().map(\.title), ["old"])
 	}
 	
 }

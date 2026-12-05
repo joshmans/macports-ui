@@ -106,6 +106,12 @@ public struct SwitchPreview: Sendable {
 	
 	let planGroups: [PackageSwitch.Group]
 	
+	/// Formulae held back because others need them to build.
+	public internal(set) var buildBlockers: [BuildBlocker] = []
+	
+	/// Whether those others were asked to move as well.
+	public internal(set) var includesBuildDependents = false
+	
 	/// For each port that cannot be installed from archives alone, what would be compiled: the port itself, dependencies, or both.
 	public internal(set) var compiles: [String: [String]] = [:]
 	
@@ -238,11 +244,17 @@ public enum HomebrewClient {
 	// MARK: - Switching
 	
 	/// Works out what switching the given formulae would do, without changing anything.
-	public static func previewSwitch(of selected: [HomebrewFormula]) async -> SwitchPreview {
-		await Task.detached(priority: .userInitiated) { previewSwitchBlocking(of: selected) }.value
+	public static func previewSwitch(of selected: [HomebrewFormula], includeBuildDependents: Bool = false, hidden: Set<String> = []) async -> SwitchPreview {
+		await Task.detached(priority: .userInitiated) { previewSwitchBlocking(of: selected, includeBuildDependents: includeBuildDependents, hidden: hidden) }.value
 	}
 	
-	static func previewSwitchBlocking(of selected: [HomebrewFormula]) -> SwitchPreview {
+	/// Asks Homebrew whether it would refuse to remove these formulae together. Nothing is removed.
+	static func refusal(removing formulae: [String]) -> BrewRefusal? {
+		guard let brew = brewPath, !formulae.isEmpty else { return nil }
+		return BrewRefusal.parse(CommandRunner.run(brew, ["uninstall", "--dry-run", "--formula"] + formulae, environment: uninstallEnvironment).output)
+	}
+	
+	static func previewSwitchBlocking(of selected: [HomebrewFormula], includeBuildDependents: Bool = false, hidden: Set<String> = []) -> SwitchPreview {
 		let candidates = selected.filter { $0.alternative != nil }
 		let reverse = reverseDependencies()
 		
@@ -265,7 +277,12 @@ public enum HomebrewClient {
 		let updates = candidates.map {
 			PackageUpdate(manager: .homebrew, name: $0.name, installedVersion: $0.installedVersion, availableVersion: $0.availableVersion, state: .wouldCompile(reason: $0.reason ?? ""))
 		}
-		let plan = PackageSwitch.plan(selected: updates, reverseDependencies: reverse) { known[$0]??.name }
+		let resolution = PackageSwitch.resolve(selected: updates, reverseDependencies: reverse, includeBuildDependents: includeBuildDependents, hidden: hidden, alternative: { formula in
+			// Formulae pulled in for building have not been looked up yet.
+			if known[formula] == nil { known[formula] = .some(MacPortsPackageChecker.alternative(forHomebrewFormula: formula)) }
+			return known[formula]??.name
+		}, refusals: { refusal(removing: $0) })
+		let plan = resolution.plan
 		
 		// Prebuilt archives are published for the newest port versions. A stale local index asks for versions that no longer exist.
 		let planned = Set(plan.groups.flatMap { $0.ports.values })
@@ -284,6 +301,8 @@ public enum HomebrewClient {
 			}
 		}
 		var preview = SwitchPreview(groups: groups, blocked: plan.blocked.map { .init(package: $0.package, reason: $0.reason) }, outdatedIndex: outdatedIndex, planGroups: plan.groups)
+		preview.buildBlockers = resolution.blockers
+		preview.includesBuildDependents = includeBuildDependents
 		
 		// A prebuilt port can still depend on one that has no archive.
 		let mustBuild = Set(known.values.compactMap { $0 }.filter { !$0.isPrebuilt }.map(\.name))
@@ -324,13 +343,42 @@ public enum HomebrewClient {
 		var actions = [PortAction]()
 		if !preview.outdatedIndex.isEmpty { actions.append(.selfUpdate) }
 		for chunk in ports.chunked(into: 100) { actions.append(.install(ports: chunk, variants: [], binaryOnly: !buildFromSource)) }
-		backend.runPortActions(actions, cancellation: cancellation, onOutput: { log.add($0) })
+		let results = backend.runPortActions(actions, cancellation: cancellation, onOutput: { log.add($0) })
+		if results.contains(where: { $0.status == Failures.promptCancelledStatus }) {
+			log.add("\n\(Failures.promptCancelledMessage)\n")
+			return ActionResult(status: Failures.promptCancelledStatus, output: log.text, summary: Failures.promptCancelledMessage)
+		}
+		let portOutput = results.map(\.output).joined(separator: "\n")
 		
-		// Someone who stops a switch must be able to rely on Homebrew being left alone.
+		var moved = [String]()
+		var kept = [(formula: String, reason: String)]()
+		var failed = [HeldFormula]()
+		
+		func fail(_ formula: String, _ reason: String) {
+			kept.append((formula, reason))
+			failed.append(HeldFormula(formula: formula, reason: reason))
+		}
+		
+		/// Adds an account of what moved and what stayed to the log, and returns the result.
+		func finish(status: Int32, closing: String) -> ActionResult {
+			var lines = [String]()
+			if !moved.isEmpty { lines.append("Moved to MacPorts (\(moved.count)): \(moved.joined(separator: ", "))") }
+			if !kept.isEmpty {
+				lines.append("Still in Homebrew (\(kept.count)):")
+				lines += kept.map { "• \($0.formula): \($0.reason)" }
+			}
+			let summary = lines.joined(separator: "\n")
+			log.add("\n\(closing)\n")
+			if !summary.isEmpty { log.add("\n\(summary)\n") }
+			return ActionResult(status: status, output: log.text, summary: summary.isEmpty ? closing : summary, isPartial: status != 0 && !moved.isEmpty, failedFormulae: failed)
+		}
+		
+		/// Someone who stops a switch must be able to rely on Homebrew being left alone.
 		func stopped() -> ActionResult? {
 			guard cancellation?.isCancelled == true else { return nil }
-			log.add("\nStopped. Nothing more is removed from Homebrew.\n")
-			return ActionResult(status: 130, output: log.text)
+			let seen = Set(moved + kept.map(\.formula))
+			kept += preview.planGroups.flatMap(\.formulae).filter { !seen.contains($0) }.map { ($0, "not reached before you stopped") }
+			return finish(status: 130, closing: "Stopped. Nothing more is removed from Homebrew.")
 		}
 		if let result = stopped() { return result }
 		
@@ -338,33 +386,47 @@ public enum HomebrewClient {
 		let active = backend.activePorts()
 		var completeGroups = 0
 		for group in preview.planGroups {
-			let missing = group.ports.values.filter { !active.contains($0) }
+			let missing = group.ports.values.filter { !active.contains($0) }.sorted()
 			guard missing.isEmpty else {
-				log.add("\nKept \(group.formulae.joined(separator: ", ")) in Homebrew: MacPorts did not install \(missing.sorted().joined(separator: ", ")).\n")
+				log.add("\nKept \(group.formulae.joined(separator: ", ")) in Homebrew: MacPorts did not install \(missing.joined(separator: ", ")).\n")
+				for formula in group.formulae {
+					let port = group.ports[formula] ?? formula
+					if missing.contains(port) {
+						fail(formula, "MacPorts did not install \(port)" + (Failures.reason(forPort: port, in: portOutput).map { ". \($0)" } ?? ""))
+					} else {
+						kept.append((formula, "moves together with \(Failures.list(missing)), which was not installed"))
+					}
+				}
 				continue
 			}
-			var failed = false
+			var failure: String?
 			for formula in group.formulae {
 				if let result = stopped() { return result }
+				if let failure {
+					kept.append((formula, "left in place because \(failure) could not be removed"))
+					continue
+				}
 				guard backend.isInstalled(formula: formula) else {
 					log.add("\(formula): already removed from Homebrew.\n")
+					moved.append(formula)
 					continue
 				}
 				log.add("\nRemoving \(formula) from Homebrew…\n")
 				let removal = backend.uninstall(formula: formula)
 				log.add(String(removal.output.suffix(600)) + "\n")
-				if removal.status != 0 {
+				if removal.status == 0 {
+					moved.append(formula)
+				} else {
 					log.add("Stopped this group at \(formula). The remaining formulae were left in place; their MacPorts copies stay installed.\n")
-					failed = true
-					break
+					fail(formula, BrewRefusal.parse(removal.output)?.reason ?? Failures.errorLines(removal.output).first ?? "Homebrew could not remove it")
+					failure = formula
 				}
 			}
-			if !failed { completeGroups += 1 }
+			if failure == nil { completeGroups += 1 }
 		}
 		
 		let done = completeGroups == preview.planGroups.count
-		log.add(done ? "\nSwitched \(preview.formulaCount) package(s) to MacPorts.\n" : "\nSome groups were not switched. See above.\n")
-		return ActionResult(status: done ? 0 : 1, output: log.text)
+		return finish(status: done ? 0 : 1, closing: done ? "Switched \(preview.formulaCount) package(s) to MacPorts." : "Some groups were not switched.")
 	}
 	
 }
@@ -375,7 +437,7 @@ protocol SwitchBackend {
 	/// A message if the switch cannot run at all.
 	var unavailableReason: String? { get }
 	
-	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void)
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) -> [CommandRunner.Result]
 	func activePorts() -> Set<String>
 	func isInstalled(formula: String) -> Bool
 	func uninstall(formula: String) -> CommandRunner.Result
@@ -390,8 +452,8 @@ struct LiveSwitchBackend: SwitchBackend {
 		return nil
 	}
 	
-	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) {
-		_ = MacPortsPackageChecker.runBatch(actions, cancellation: cancellation, onOutput: onOutput)
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) -> [CommandRunner.Result] {
+		MacPortsPackageChecker.runBatch(actions, cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	func activePorts() -> Set<String> { MacPortsPackageChecker.activePorts() }

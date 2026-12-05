@@ -36,14 +36,37 @@ public struct OutdatedReport: Sendable {
 	public let indexDate: Date?
 }
 
+/// A Homebrew formula that could not be moved, and why.
+public struct HeldFormula: Codable, Hashable, Sendable {
+	public let formula: String
+	public let reason: String
+	
+	public init(formula: String, reason: String) {
+		self.formula = formula
+		self.reason = reason
+	}
+}
+
 public struct ActionResult: Sendable {
 	public let status: Int32
 	public let output: String
 	public var succeeded: Bool { status == 0 }
 	
-	public init(status: Int32, output: String) {
+	/// A short account of the outcome, where the command can give a better one than the log.
+	public let summary: String?
+	
+	/// Whether some of it worked.
+	public let isPartial: Bool
+	
+	/// In a switch, the formulae that failed for their own reasons, as opposed to being held back by another.
+	public let failedFormulae: [HeldFormula]
+	
+	public init(status: Int32, output: String, summary: String? = nil, isPartial: Bool = false, failedFormulae: [HeldFormula] = []) {
 		self.status = status
 		self.output = output
+		self.summary = summary
+		self.isPartial = isPartial
+		self.failedFormulae = failedFormulae
 	}
 }
 
@@ -53,6 +76,19 @@ public enum HelperState: Equatable, Sendable {
 	case notRegistered
 	case requiresApproval
 	case enabled
+}
+
+public enum HelperProblem: Equatable, Sendable {
+	/// An older helper is still running, typically after updating the app.
+	case outdated
+	case notResponding
+	case needsApproval
+	case notRegistered
+	
+	static func from(version: String?) -> HelperProblem? {
+		guard let version else { return .notResponding }
+		return version == HelperConstants.protocolVersion ? nil : .outdated
+	}
 }
 
 public enum PortsClient {
@@ -77,6 +113,22 @@ public enum PortsClient {
 	public static func disableHelper() { PrivilegedHelper.disable() }
 	
 	public static func openLoginItemsSettings() { PrivilegedHelper.openSystemSettings() }
+	
+	/// Why a helper that was turned on is not being used, so that every change asks for the password. `nil` if all is well or it is off.
+	public static func helperProblem() async -> HelperProblem? {
+		await Task.detached {
+			guard PrivilegedHelper.isOptedIn else { return nil }
+			switch PrivilegedHelper.status {
+			case .requiresApproval: return .needsApproval
+			case .enabled: return HelperProblem.from(version: PrivilegedHelper.runningVersion())
+			case .notRegistered: return .notRegistered
+			case .unavailable: return nil
+			}
+		}.value
+	}
+	
+	/// Replaces the running helper with the one in this copy of the app. macOS may ask for approval again.
+	public static func restartHelper() async throws { try await PrivilegedHelper.restart() }
 	
 	
 	// MARK: - Ports

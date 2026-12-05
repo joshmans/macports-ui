@@ -22,19 +22,22 @@ struct RootView: View {
 	}
 	
 	@ObservedObject private var activity: ActivityModel
+	private let hidden: HiddenFormulae
 	@StateObject private var outdated: OutdatedModel
 	@StateObject private var installed: InstalledModel
 	@StateObject private var browse: BrowseModel
 	@StateObject private var migrate: MigrateModel
 	@State private var section: Section? = .outdated
 	@State private var showingHelper = false
+	@State private var helperProblem: HelperProblem?
 	
-	init(activity: ActivityModel) {
+	init(activity: ActivityModel, hidden: HiddenFormulae) {
 		self.activity = activity
+		self.hidden = hidden
 		_outdated = StateObject(wrappedValue: OutdatedModel(activity: activity))
 		_installed = StateObject(wrappedValue: InstalledModel(activity: activity))
 		_browse = StateObject(wrappedValue: BrowseModel(activity: activity))
-		_migrate = StateObject(wrappedValue: MigrateModel(activity: activity))
+		_migrate = StateObject(wrappedValue: MigrateModel(activity: activity, hidden: hidden))
 	}
 	
 	var body: some View {
@@ -44,15 +47,24 @@ struct RootView: View {
 			}
 			.navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
 		} detail: {
-			// The models live here, so switching sections keeps each screen's data.
-			switch section ?? .outdated {
-			case .outdated: OutdatedView(model: outdated)
-			case .installed: InstalledView(model: installed)
-			case .browse: BrowseView(model: browse)
-			case .migrate: MigrateView(model: migrate)
-			case .activity: ActivityView(activity: activity)
+			VStack(spacing: 0) {
+				if let helperProblem {
+					HelperBanner(problem: helperProblem, isBusy: activity.activeCount > 0, recheck: checkHelper)
+				}
+				// The models live here, so switching sections keeps each screen's data.
+				switch section ?? .outdated {
+				case .outdated: OutdatedView(model: outdated)
+				case .installed: InstalledView(model: installed)
+				case .browse: BrowseView(model: browse)
+				case .migrate: MigrateView(model: migrate)
+				case .activity: ActivityView(activity: activity, hidden: hidden)
+				}
 			}
 		}
+		.task { await checkHelper() }
+		// Approval happens in System Settings, and jobs can reveal a helper that stopped answering.
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await checkHelper() } }
+		.onChange(of: activity.activeCount) { _ in Task { await checkHelper() } }
 		.overlay(alignment: .bottom) { notice }
 		.toolbar {
 			ToolbarItem(placement: .primaryAction) {
@@ -64,12 +76,16 @@ struct RootView: View {
 			// Installing or uninstalling elsewhere changes what is installed.
 			if newValue == .installed, installed.ports != nil { Task { await installed.refresh() } }
 		}
-		.sheet(isPresented: $showingHelper) {
+		.sheet(isPresented: $showingHelper, onDismiss: { Task { await checkHelper() } }) {
 			VStack(spacing: 0) {
 				HelperSettingsView()
 				HStack { Spacer(); Button("Done") { showingHelper = false }.keyboardShortcut(.defaultAction) }.padding([.horizontal, .bottom])
 			}
 		}
+	}
+	
+	private func checkHelper() async {
+		helperProblem = await PortsClient.helperProblem()
 	}
 	
 	/// One view whatever the badge shows, so the row stays the same selectable row while jobs come and go.

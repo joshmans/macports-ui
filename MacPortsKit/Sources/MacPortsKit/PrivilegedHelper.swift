@@ -89,6 +89,37 @@ enum PrivilegedHelper {
 	}
 	
 	
+	/// Unregisters the helper, which ends the running process, and registers this app's copy.
+	static func restart() async throws {
+		guard #available(macOS 13.0, *) else { return }
+		try await SMAppService.daemon(plistName: HelperConstants.daemonPlistName).unregister()
+		try enable()
+	}
+	
+	/// The protocol version of the helper that answers, or `nil` if none does.
+	static func runningVersion(timeout: TimeInterval = 5) -> String? {
+		guard #available(macOS 13.0, *),
+			  let requirement = HelperConstants.requirement(identifier: HelperConstants.helperIdentifier, teamIdentifier: ownTeamIdentifier) else { return nil }
+		let connection = NSXPCConnection(machServiceName: HelperConstants.machServiceName, options: .privileged)
+		connection.remoteObjectInterface = makePortHelperInterface()
+		connection.setCodeSigningRequirement(requirement)
+		connection.resume()
+		defer { connection.invalidate() }
+		
+		let done = DispatchSemaphore(value: 0)
+		let lock = NSLock()
+		var version: String?
+		let proxy = connection.remoteObjectProxyWithErrorHandler { _ in done.signal() } as? PortHelperProtocol
+		proxy?.protocolVersion { answer in
+			lock.lock(); version = answer; lock.unlock()
+			done.signal()
+		}
+		_ = done.wait(timeout: .now() + timeout)
+		lock.lock(); defer { lock.unlock() }
+		return version
+	}
+	
+	
 	// MARK: - Running
 	
 	/// Runs the actions through the helper. Returns `nil` if the helper cannot be reached, so the caller can fall back to the password prompt.

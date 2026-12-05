@@ -9,6 +9,9 @@ final class ActivityJob: ObservableObject, Identifiable {
 	enum Status: String {
 		case queued, running, succeeded, failed, cancelled
 		
+		/// Some of it worked.
+		case partial
+		
 		/// The app quit while the command was running, so how it ended is not known.
 		case interrupted
 		
@@ -29,6 +32,12 @@ final class ActivityJob: ObservableObject, Identifiable {
 	
 	@Published fileprivate(set) var status = Status.queued
 	@Published fileprivate(set) var log = ""
+	
+	/// What went wrong, or what did and did not happen, in a few lines.
+	@Published fileprivate(set) var summary: String?
+	
+	/// Formulae a switch could not move, which can be hidden from later ones.
+	@Published fileprivate(set) var failedFormulae = [HeldFormula]()
 	@Published fileprivate(set) var startedAt: Date?
 	@Published fileprivate(set) var finishedAt: Date?
 	
@@ -58,6 +67,8 @@ final class ActivityJob: ObservableObject, Identifiable {
 		command = nil
 		onFinish = nil
 		log = record.log
+		summary = record.summary
+		failedFormulae = record.failedFormulae ?? []
 		startedAt = record.startedAt
 		finishedAt = record.finishedAt
 		switch Status(rawValue: record.status) ?? .interrupted {
@@ -68,7 +79,7 @@ final class ActivityJob: ObservableObject, Identifiable {
 	}
 	
 	fileprivate var record: ActivityHistory.Record {
-		ActivityHistory.Record(id: id, title: title, keys: keys.sorted(), status: status.rawValue, log: log, createdAt: createdAt, startedAt: startedAt, finishedAt: finishedAt)
+		ActivityHistory.Record(id: id, title: title, keys: keys.sorted(), status: status.rawValue, log: log, summary: summary, failedFormulae: failedFormulae, createdAt: createdAt, startedAt: startedAt, finishedAt: finishedAt)
 	}
 	
 	var duration: TimeInterval? {
@@ -203,8 +214,15 @@ final class ActivityModel: ObservableObject {
 		if wasStopped { job.log += "\n\nStopped at your request." }
 		job.finishedAt = Date()
 		job.isStopping = false
-		job.status = result.succeeded ? .succeeded : wasStopped ? .cancelled : .failed
-		if job.status == .failed { unseenFailures += 1 }
+		job.failedFormulae = result.failedFormulae
+		let promptCancelled = result.status == Failures.promptCancelledStatus
+		if result.succeeded {
+			job.status = .succeeded
+		} else {
+			job.status = wasStopped || promptCancelled ? .cancelled : result.isPartial ? .partial : .failed
+			job.summary = result.summary ?? (promptCancelled ? Failures.promptCancelledMessage : Failures.summary(of: job.log))
+		}
+		if job.status == .failed || job.status == .partial { unseenFailures += 1 }
 		save()
 		await job.onFinish?()
 	}

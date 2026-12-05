@@ -1,4 +1,5 @@
 import Foundation
+import MacPortsKit
 
 /// Saves the Activity list, with logs, so it is still there after a relaunch.
 struct ActivityHistory {
@@ -9,6 +10,8 @@ struct ActivityHistory {
 		var keys: [String]
 		var status: String
 		var log: String
+		var summary: String? = nil
+		var failedFormulae: [HeldFormula]? = nil
 		var createdAt: Date
 		var startedAt: Date?
 		var finishedAt: Date?

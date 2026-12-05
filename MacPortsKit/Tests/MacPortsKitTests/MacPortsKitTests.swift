@@ -482,11 +482,14 @@ private final class FakeBackend: SwitchBackend, @unchecked Sendable {
 	
 	var whileInstalling: (() -> Void)?
 	
-	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) {
+	var portResult = CommandRunner.Result(status: 0, output: "port output\n")
+	
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) -> [CommandRunner.Result] {
 		self.actions = actions
 		whileInstalling?()
 		for case .install(let ports, _, _) in actions { active.formUnion(ports.filter(installable.contains)) }
-		onOutput("port output\n")
+		onOutput(portResult.output)
+		return [portResult]
 	}
 	
 	func activePorts() -> Set<String> { active }
@@ -698,4 +701,148 @@ private enum CommandRunnerProbe {
 		done.wait()
 		return output
 	}
+}
+
+// MARK: - Failures and build dependents
+
+final class FailureTests: XCTestCase {
+	
+	private let refusalText = """
+	Error: Refusing to uninstall /usr/local/Cellar/automake/1.19, /usr/local/Cellar/cmocka/2.0.2 and /usr/local/Cellar/qt@5/5.15.19
+	because they are required to build gmp, samba and tevent, which are currently installed.
+	You can override this and force removal with:
+	  brew uninstall --ignore-dependencies automake cmocka qt@5
+	"""
+	
+	func testParsesHomebrewRefusals() {
+		let refusal = BrewRefusal.parse(refusalText)
+		XCTAssertEqual(refusal, BrewRefusal(formulae: ["automake", "cmocka", "qt@5"], dependents: ["gmp", "samba", "tevent"], isForBuilding: true))
+		let runtime = BrewRefusal.parse("Error: Refusing to uninstall /usr/local/Cellar/brotli/1.2.0\nbecause it is required by node, which is currently installed.")
+		XCTAssertEqual(runtime?.dependents, ["node"])
+		XCTAssertEqual(runtime?.reason, "needed by node")
+		XCTAssertNil(BrewRefusal.parse("Would uninstall cmocka 2.0.2"))
+		XCTAssertNil(BrewRefusal.parse("Error: invalid option: --dry-run"))
+	}
+	
+	func testSummarizesErrorLinesWithoutTheBoilerplate() {
+		let log = """
+		--->  Building aom
+		Error: Failed to build aom: command execution failed
+		Error: See /opt/local/var/macports/logs/main.log for details.
+		Error: Follow https://guide.macports.org/#project.tickets to report a bug.
+		Error: Processing of port aom failed
+		Error: Processing of port aom failed
+		"""
+		XCTAssertEqual(Failures.summary(of: log), "Error: Failed to build aom: command execution failed\nError: Processing of port aom failed")
+		XCTAssertNil(Failures.summary(of: "--->  All fine"))
+		XCTAssertEqual(Failures.reason(forPort: "aom", in: log), "Error: Failed to build aom: command execution failed")
+		XCTAssertNil(Failures.reason(forPort: "ao", in: log))
+	}
+	
+	func testRecognizesADismissedPasswordPrompt() {
+		XCTAssertTrue(PromptingPortRunner.promptWasCancelled(.init(status: 1, output: "0:17: execution error: User canceled. (-128)\n")))
+		XCTAssertFalse(PromptingPortRunner.promptWasCancelled(.init(status: 1, output: "Error: Failed to build x")))
+		XCTAssertFalse(PromptingPortRunner.promptWasCancelled(.init(status: 0, output: "User canceled (-128)")))
+	}
+	
+	func testKnowsAnOutdatedOrSilentHelper() {
+		XCTAssertNil(HelperProblem.from(version: HelperConstants.protocolVersion))
+		XCTAssertEqual(HelperProblem.from(version: "1"), .outdated)
+		XCTAssertEqual(HelperProblem.from(version: nil), .notResponding)
+	}
+	
+	/// Behaves like Homebrew: refuses a formula while something outside the list needs it to build.
+	private func homebrew(_ needs: [String: [String]]) -> ([String]) -> BrewRefusal? {
+		{ list in
+			let refused = list.filter { !(needs[$0] ?? []).allSatisfy(list.contains) }
+			guard !refused.isEmpty else { return nil }
+			let dependents = Set(refused.flatMap { needs[$0] ?? [] }).subtracting(list).sorted()
+			return BrewRefusal(formulae: refused, dependents: dependents, isForBuilding: true)
+		}
+	}
+	
+	private func resolve(_ selected: [String], needs: [String: [String]], include: Bool = false, without: Set<String> = []) -> PackageSwitch.Resolution {
+		let updates = selected.map { PackageUpdate(manager: .homebrew, name: $0, installedVersion: "1", availableVersion: "2", state: .prebuilt) }
+		return PackageSwitch.resolve(selected: updates, reverseDependencies: [:], includeBuildDependents: include,
+									 alternative: { without.contains($0) ? nil : $0 }, refusals: homebrew(needs))
+	}
+	
+	func testAFormulaOthersNeedForBuildingStaysByDefault() {
+		let result = resolve(["cmocka", "git"], needs: ["cmocka": ["samba", "tevent"]])
+		XCTAssertEqual(result.plan.groups.flatMap(\.formulae), ["git"], "Nothing is installed for a formula that could not be removed")
+		XCTAssertEqual(result.blockers, [BuildBlocker(formula: "cmocka", dependents: ["samba", "tevent"])])
+		XCTAssertEqual(result.plan.blocked.map(\.reason), ["Needed to build samba and tevent"])
+	}
+	
+	func testItsBuildDependentsCanBeMovedWithItAndGoFirst() {
+		let result = resolve(["cmocka"], needs: ["cmocka": ["samba"], "samba": ["extra"]], include: true)
+		XCTAssertEqual(result.plan.groups.map(\.formulae), [["extra", "samba", "cmocka"]])
+		XCTAssertEqual(result.plan.groups.first?.pulledIn, ["extra", "samba"])
+		XCTAssertTrue(result.blockers.isEmpty)
+	}
+	
+	func testSelectedBuildDependentsOnlyChangeTheOrder() {
+		let result = resolve(["automake", "gmp"], needs: ["automake": ["gmp"]])
+		XCTAssertEqual(result.plan.groups.map(\.formulae), [["gmp", "automake"]])
+		XCTAssertTrue(result.blockers.isEmpty)
+	}
+	
+	func testABuildDependentThatCannotMoveHoldsTheFormulaBack() {
+		let result = resolve(["cmocka"], needs: ["cmocka": ["samba"]], include: true, without: ["samba"])
+		XCTAssertTrue(result.plan.groups.isEmpty)
+		XCTAssertEqual(result.plan.blocked.map(\.reason), ["samba depends on it and has no MacPorts equivalent"])
+	}
+	
+	private func preview(_ groups: [[String]]) -> SwitchPreview {
+		let planGroups = groups.map { PackageSwitch.Group(formulae: $0, ports: Dictionary(uniqueKeysWithValues: $0.map { ($0, $0) }), pulledIn: []) }
+		return SwitchPreview(groups: groups.map { $0.map { .init(formula: $0, port: $0, portVersion: nil, installedVersion: nil, isOlder: false, isPulledIn: false) } },
+							 blocked: [], outdatedIndex: [], planGroups: planGroups)
+	}
+	
+	func testASwitchThatMovesSomeIsPartialAndSaysWhy() {
+		let backend = FakeBackend(installable: ["a", "b"])
+		backend.failingRemovals = ["b"]
+		backend.portResult = .init(status: 1, output: "Error: Failed to build x: boom\n")
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a"], ["b"], ["x"]]), backend: backend, onOutput: nil)
+		XCTAssertTrue(result.isPartial)
+		let summary = result.summary ?? ""
+		XCTAssertTrue(summary.contains("Moved to MacPorts (1): a"), summary)
+		XCTAssertTrue(summary.contains("• b: Error: b is required by something"), summary)
+		XCTAssertTrue(summary.contains("• x: MacPorts did not install x. Error: Failed to build x: boom"), summary)
+		XCTAssertTrue(result.output.hasSuffix(summary + "\n"), "The log ends with the summary")
+	}
+	
+	func testOnlyTheFormulaeAtFaultAreOfferedForHiding() {
+		let backend = FakeBackend(installable: ["a", "b", "c"])
+		backend.failingRemovals = ["b"]
+		let install = HomebrewClient.executeSwitchBlocking(preview([["x", "y"]]), backend: FakeBackend(installable: ["y"]), onOutput: nil)
+		XCTAssertEqual(install.failedFormulae.map(\.formula), ["x"], "y only waits for x")
+		let removal = HomebrewClient.executeSwitchBlocking(preview([["c", "b", "a"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(removal.failedFormulae, [HeldFormula(formula: "b", reason: "Error: b is required by something")], "a is only left because of b")
+	}
+	
+	func testHiddenFormulaeAreNeverPulledIn() {
+		let updates = ["aom", "git"].map { PackageUpdate(manager: .homebrew, name: $0, installedVersion: "1", availableVersion: "2", state: .prebuilt) }
+		let result = PackageSwitch.resolve(selected: updates, reverseDependencies: ["aom": ["ffmpeg"]], includeBuildDependents: false, hidden: ["ffmpeg"],
+										   alternative: { $0 }, refusals: { _ in nil })
+		XCTAssertEqual(result.plan.groups.flatMap(\.formulae), ["git"])
+		XCTAssertEqual(result.plan.blocked.map(\.reason), ["ffmpeg, which depends on it, is hidden from migration"])
+	}
+	
+	func testASwitchThatMovesNothingIsNotPartial() {
+		let result = HomebrewClient.executeSwitchBlocking(preview([["x"]]), backend: FakeBackend(installable: []), onOutput: nil)
+		XCTAssertFalse(result.isPartial)
+		XCTAssertNotEqual(result.status, 0)
+	}
+	
+	func testADismissedPasswordPromptEndsTheSwitchWithoutBlamingPorts() {
+		let backend = FakeBackend(installable: [])
+		backend.portResult = .init(status: Failures.promptCancelledStatus, output: Failures.promptCancelledMessage)
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(result.status, Failures.promptCancelledStatus)
+		XCTAssertEqual(result.summary, Failures.promptCancelledMessage)
+		XCTAssertFalse(result.output.contains("did not install"))
+		XCTAssertTrue(backend.removed.isEmpty)
+	}
+	
 }

@@ -26,8 +26,11 @@ struct MigrateView: View {
 			}
 		}
 		.task { await model.loadIfNeeded() }
+		.sheet(isPresented: $model.showingHidden) {
+			HiddenFormulaeSheet(hidden: model.hidden) { model.showingHidden = false }
+		}
 		.sheet(item: $model.sheet) { sheet in
-			SwitchSheet(sheet: sheet, cancel: { model.cancelSwitch() }, confirm: { model.confirmSwitch($0, buildFromSource: $1) })
+			SwitchSheet(sheet: sheet, hidden: model.hidden, cancel: { model.cancelSwitch() }, confirm: { model.confirmSwitch($0, buildFromSource: $1) }, includeBuildDependents: { model.includeBuildDependents() })
 		}
 	}
 	
@@ -91,9 +94,9 @@ struct MigrateView: View {
 	
 	@ViewBuilder private func relationBadge(_ relation: PackageVersions.Relation?) -> some View {
 		switch relation {
-		case .older?: Text("older").font(.caption2).padding(.horizontal, 5).background(.orange.opacity(0.25), in: Capsule()).help("Older than the version you have now")
-		case .newer?: Text("newer").font(.caption2).padding(.horizontal, 5).background(.green.opacity(0.25), in: Capsule())
-		case .same?: Text("same").font(.caption2).padding(.horizontal, 5).background(.quaternary, in: Capsule())
+		case .older?: Text("older").font(.caption2).fixedSize().padding(.horizontal, 5).background(.orange.opacity(0.25), in: Capsule()).help("Older than the version you have now")
+		case .newer?: Text("newer").font(.caption2).fixedSize().padding(.horizontal, 5).background(.green.opacity(0.25), in: Capsule())
+		case .same?: Text("same").font(.caption2).fixedSize().padding(.horizontal, 5).background(.quaternary, in: Capsule())
 		case nil: EmptyView()
 		}
 	}
@@ -102,6 +105,9 @@ struct MigrateView: View {
 		HStack {
 			if model.isLoading { ProgressView().controlSize(.small) }
 			Text("\((model.formulae ?? []).count) outdated · \(model.switchableCount) with a MacPorts equivalent").foregroundStyle(.secondary)
+			if !model.hidden.reasons.isEmpty {
+				Button("\(model.hiddenCount) hidden…") { model.showingHidden = true }.buttonStyle(.link)
+			}
 			Spacer()
 			Button("Switch to MacPorts…") { model.beginSwitch() }
 				.buttonStyle(.borderedProminent)
@@ -115,8 +121,10 @@ struct MigrateView: View {
 struct SwitchSheet: View {
 	
 	let sheet: MigrateModel.Sheet
+	@ObservedObject var hidden: HiddenFormulae
 	let cancel: () -> Void
 	let confirm: (_ preview: SwitchPreview, _ buildFromSource: Bool) -> Void
+	let includeBuildDependents: () -> Void
 	
 	@State private var confirmingSource: SwitchPreview?
 	
@@ -126,7 +134,7 @@ struct SwitchSheet: View {
 			case .working:
 				VStack(spacing: 12) {
 					ProgressView()
-					Text("Working out what depends on your selection and looking up MacPorts equivalents…").foregroundStyle(.secondary)
+					Text("Working out what depends on your selection, looking up MacPorts equivalents and checking what Homebrew will let go of. This can take a few minutes for a large selection.").foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 30)
 				}
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 				Divider()
@@ -187,9 +195,34 @@ struct SwitchSheet: View {
 						.background(.quaternary.opacity(0.4)).clipShape(RoundedRectangle(cornerRadius: 6))
 					}
 					if !preview.blocked.isEmpty {
-						Text("Staying in Homebrew").font(.headline)
+						HStack {
+							Text("Staying in Homebrew").font(.headline)
+							Spacer()
+							let offered = preview.blocked.filter { !hidden.contains($0.package) }
+							if offered.count > 1 {
+								Button("Hide All \(offered.count)") { hidden.hide(offered.map { HeldFormula(formula: $0.package, reason: $0.reason) }) }
+									.help("Stop offering these for migration")
+							}
+						}
 						ForEach(preview.blocked) { item in
-							Text("• \(item.package): \(item.reason)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+							HStack(alignment: .firstTextBaseline) {
+								Text("• \(item.package): \(item.reason)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+								Spacer()
+								if hidden.contains(item.package) {
+									Text("Hidden").font(.caption).foregroundStyle(.secondary)
+									Button("Undo") { hidden.unhide([item.package]) }.buttonStyle(.link)
+								} else {
+									Button("Hide") { hidden.hide([HeldFormula(formula: item.package, reason: item.reason)]) }.buttonStyle(.link)
+										.help("Stop offering \(item.package) for migration")
+								}
+							}
+						}
+					}
+					if !preview.buildBlockers.isEmpty && !preview.includesBuildDependents {
+						VStack(alignment: .leading, spacing: 4) {
+							Button("Also Move What Needs Them", action: includeBuildDependents)
+							Text("Homebrew won't remove a formula that others need to build. This reviews the switch again with those others included.")
+								.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 						}
 					}
 				}
