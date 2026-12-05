@@ -5,6 +5,10 @@ struct OutdatedView: View {
 	
 	@ObservedObject var model: OutdatedModel
 	
+	/// The ports waiting for the user to agree to compiling.
+	@State private var awaitingConfirmation = [OutdatedPort]()
+	@State private var confirmingSource = false
+	
 	var body: some View {
 		VStack(spacing: 0) {
 			if !model.portInstalled {
@@ -18,6 +22,23 @@ struct OutdatedView: View {
 		}
 		.toolbar { toolbar }
 		.task { await model.refresh() }
+		.confirmationDialog("Compile from source?", isPresented: $confirmingSource) {
+			Button("Upgrade and Compile") { model.upgrade(awaitingConfirmation, buildFromSource: true) }
+			Button("Cancel", role: .cancel) {}
+		} message: {
+			let names = awaitingConfirmation.filter { !$0.isPrebuilt }.map(\.name)
+			Text("No prebuilt archive for \(names.prefix(6).joined(separator: ", "))\(names.count > 6 ? " and \(names.count - 6) more" : ""). Compiling can take hours and can't be stopped once started. Dependencies without archives are compiled too, and MacPorts runs the build scripts as administrator.")
+		}
+	}
+	
+	/// Upgrades straight away if everything is prebuilt, and asks first otherwise.
+	private func requestUpgrade(_ list: [OutdatedPort]) {
+		if list.allSatisfy(\.isPrebuilt) {
+			model.upgrade(list)
+		} else {
+			awaitingConfirmation = list
+			confirmingSource = true
+		}
 	}
 	
 	// MARK: Pieces
@@ -47,7 +68,7 @@ struct OutdatedView: View {
 						Label("Prebuilt", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
 					} else {
 						Label("Would compile", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-							.help("No prebuilt archive for this Mac yet. If the port index is old, refresh it first.")
+							.help("No prebuilt archive for this Mac yet, so upgrading compiles it. If the port index is old, refresh it first.")
 					}
 				}
 				.width(min: 120, ideal: 140)
@@ -77,11 +98,15 @@ struct OutdatedView: View {
 				}
 			}
 			Spacer()
-			Button("Upgrade Selected") { model.upgrade(model.selectedUpgradable) }
+			Button(model.selectedUpgradable.allSatisfy(\.isPrebuilt) ? "Upgrade Selected" : "Upgrade Selected…") { requestUpgrade(model.selectedUpgradable) }
 				.disabled(model.selectedUpgradable.isEmpty)
-			Button("Upgrade All Prebuilt") { model.upgrade(model.upgradable) }
+			if model.upgradable.contains(where: { !$0.isPrebuilt }) {
+				Button("Upgrade All…") { requestUpgrade(model.upgradable) }
+					.help("Includes ports that have to be compiled")
+			}
+			Button("Upgrade All Prebuilt") { model.upgrade(model.upgradablePrebuilt) }
 				.buttonStyle(.borderedProminent)
-				.disabled(model.upgradable.isEmpty)
+				.disabled(model.upgradablePrebuilt.isEmpty)
 		}
 		.foregroundStyle(.secondary)
 		.padding(10)

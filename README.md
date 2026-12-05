@@ -6,7 +6,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 ## Features
 
-- **Outdated:** see which ports have updates and upgrade them.
+- **Outdated:** see which ports have updates and upgrade them. Ports without a prebuilt archive can be compiled, after a confirmation.
 - **Installed:** browse what you have, with what each port is and what depends on it.
 - **Browse:** search the whole ports tree and install with a variant picker.
 - **Activity:** a queue of running and finished jobs with live output.

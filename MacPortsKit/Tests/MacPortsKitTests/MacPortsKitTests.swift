@@ -180,18 +180,20 @@ final class MacPortsKitTests: XCTestCase {
 		XCTAssertEqual(PortAction.selfUpdate.arguments, ["-N", "selfupdate"])
 		XCTAssertEqual(PortAction.install(ports: ["wget"], variants: ["+ssl"], binaryOnly: true).arguments, ["-N", "-p", "-b", "install", "wget", "+ssl"])
 		XCTAssertEqual(PortAction.install(ports: ["a", "b"], variants: [], binaryOnly: false).arguments, ["-N", "-p", "install", "a", "b"])
-		XCTAssertEqual(PortAction.upgrade(ports: ["a"]).arguments, ["-N", "-b", "upgrade", "a"])
+		XCTAssertEqual(PortAction.upgrade(ports: ["a"], binaryOnly: true).arguments, ["-N", "-b", "upgrade", "a"])
+		XCTAssertEqual(PortAction.upgrade(ports: ["a"], binaryOnly: false).arguments, ["-N", "upgrade", "a"])
 		XCTAssertEqual(PortAction.uninstall(port: "a").arguments, ["-N", "uninstall", "a"])
 	}
 	
 	func testActionsRoundTripThroughArguments() {
-		let actions: [PortAction] = [.selfUpdate, .install(ports: ["wget"], variants: ["+ssl", "-x11"], binaryOnly: true), .install(ports: ["a", "b"], variants: [], binaryOnly: false), .upgrade(ports: ["a", "b"]), .uninstall(port: "py313-tkinter")]
+		let actions: [PortAction] = [.selfUpdate, .install(ports: ["wget"], variants: ["+ssl", "-x11"], binaryOnly: true), .install(ports: ["a", "b"], variants: [], binaryOnly: false), .upgrade(ports: ["a", "b"], binaryOnly: true), .upgrade(ports: ["a"], binaryOnly: false), .uninstall(port: "py313-tkinter")]
 		for action in actions { XCTAssertEqual(PortAction(arguments: action.arguments!), action) }
 	}
 	
 	func testRejectsEverythingOutsideTheAllowList() {
 		let rejected: [[String]] = [
 			[], ["selfupdate"], ["-N"], ["-N", "sync"], ["-N", "clean", "--all", "foo"], ["-N", "-b", "upgrade"],
+			["-N", "upgrade"], ["-N", "upgrade", "outdated"], ["-N", "upgrade", "a", "+x11"], ["-N", "upgrade", "-f", "a"],
 			["-N", "install", "foo"], ["-N", "-p", "-b", "install"], ["-N", "-p", "-b", "install", "foo; reboot"],
 			["-N", "-p", "-b", "install", "-f", "foo"], ["-N", "uninstall", "a", "b"], ["-N", "uninstall", "--follow-dependents", "a"],
 			["-N", "-p", "install", "file:///tmp/evil"], ["-N", "-p", "install", "../evil"], ["-N", "-p", "-b", "install", "a", "b", "+x11"],

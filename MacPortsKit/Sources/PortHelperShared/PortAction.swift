@@ -18,8 +18,8 @@ public enum PortAction: Equatable {
 	/// Installs ports. With `binaryOnly` (`-b`) it fails instead of compiling when no prebuilt archive exists.
 	case install(ports: [String], variants: [String], binaryOnly: Bool)
 	
-	/// Upgrades ports from prebuilt archives only.
-	case upgrade(ports: [String])
+	/// Upgrades ports. With `binaryOnly` (`-b`) it fails instead of compiling when no prebuilt archive exists.
+	case upgrade(ports: [String], binaryOnly: Bool)
 	
 	/// Uninstalls one port.
 	case uninstall(port: String)
@@ -64,9 +64,9 @@ public enum PortAction: Equatable {
 			// -p continues with the remaining ports if one fails.
 			return ["-N", "-p"] + (binaryOnly ? ["-b"] : []) + ["install"] + ports + variants
 			
-		case .upgrade(let ports):
+		case .upgrade(let ports, let binaryOnly):
 			guard Self.areValid(ports: ports) else { return nil }
-			return ["-N", "-b", "upgrade"] + ports
+			return ["-N"] + (binaryOnly ? ["-b"] : []) + ["upgrade"] + ports
 			
 		case .uninstall(let port):
 			guard Self.isValidPortName(port) else { return nil }
@@ -97,8 +97,9 @@ public enum PortAction: Equatable {
 			return
 		}
 		
-		if rest.first == "-b", rest.dropFirst().first == "upgrade" {
-			let action = PortAction.upgrade(ports: Array(rest.dropFirst(2)))
+		if rest.first == "upgrade" || rest.starts(with: ["-b", "upgrade"]) {
+			let binaryOnly = rest.first == "-b"
+			let action = PortAction.upgrade(ports: Array(rest.dropFirst(binaryOnly ? 2 : 1)), binaryOnly: binaryOnly)
 			guard action.arguments == arguments else { return nil }
 			self = action
 			return

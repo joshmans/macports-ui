@@ -137,9 +137,9 @@ enum MacPortsPackageChecker {
 		return nil
 	}
 	
-	/// Upgrades the given ports using prebuilt archives only (`-b` fails instead of compiling).
-	static func upgrade(_ names: [String], onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
-		run(.upgrade(ports: names), onOutput: onOutput)
+	/// Upgrades the given ports. By default only prebuilt archives are used (`-b`); `buildFromSource` allows compiling.
+	static func upgrade(_ names: [String], buildFromSource: Bool = false, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
+		run(.upgrade(ports: names, binaryOnly: !buildFromSource), onOutput: onOutput)
 	}
 	
 	/// Installs ports. By default only prebuilt archives are used (`-b`); `buildFromSource` allows compiling.

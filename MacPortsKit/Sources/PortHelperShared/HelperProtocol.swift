@@ -23,7 +23,7 @@ public enum HelperConstants {
 	public static let helperIdentifier = "com.otstechs.macportsui.helper"
 	
 	/// Bump when the protocol changes, so the app can tell an outdated helper from a current one.
-	public static let protocolVersion = "2"
+	public static let protocolVersion = "3"
 	
 	/// The code signing requirement a peer must satisfy: signed by the given team with the given identifier.
 	///

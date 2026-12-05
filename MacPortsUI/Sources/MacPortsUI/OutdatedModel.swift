@@ -21,8 +21,9 @@ final class OutdatedModel: ObservableObject {
 	
 	var ports: [OutdatedPort] { report?.ports ?? [] }
 	
-	/// Ports that can be upgraded now: prebuilt and not already queued.
-	var upgradable: [OutdatedPort] { ports.filter { $0.isPrebuilt && !activity.isPending($0.name) } }
+	/// Ports that can be upgraded now, with or without compiling: those not already queued.
+	var upgradable: [OutdatedPort] { ports.filter { !activity.isPending($0.name) } }
+	var upgradablePrebuilt: [OutdatedPort] { upgradable.filter(\.isPrebuilt) }
 	var selectedUpgradable: [OutdatedPort] { upgradable.filter { selection.contains($0.id) } }
 	var prebuiltCount: Int { ports.filter(\.isPrebuilt).count }
 	
@@ -37,12 +38,14 @@ final class OutdatedModel: ObservableObject {
 		isChecking = false
 	}
 	
-	func upgrade(_ list: [OutdatedPort]) {
+	/// Queues an upgrade. Compiling is only allowed when `buildFromSource` is set, which the view does after asking.
+	func upgrade(_ list: [OutdatedPort], buildFromSource: Bool = false) {
 		let names = list.map(\.name)
 		guard !names.isEmpty else { return }
-		activity.enqueue(title: names.count == 1 ? "Upgrade \(names[0])" : "Upgrade \(names.count) ports (\(names.prefix(3).joined(separator: ", "))\(names.count > 3 ? ", …" : ""))",
+		let what = names.count == 1 ? "Upgrade \(names[0])" : "Upgrade \(names.count) ports (\(names.prefix(3).joined(separator: ", "))\(names.count > 3 ? ", …" : ""))"
+		activity.enqueue(title: buildFromSource ? "\(what), compiling if needed" : what,
 						 keys: Set(names), success: "Upgrade finished.", onFinish: { [weak self] in await self?.refresh() }) {
-			await PortsClient.upgrade(names, onOutput: $0)
+			await PortsClient.upgrade(names, buildFromSource: buildFromSource, onOutput: $0)
 		}
 	}
 	

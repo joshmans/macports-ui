@@ -95,10 +95,10 @@ public enum PortsClient {
 		await Task.detached(priority: .userInitiated) { fetchOutdatedBlocking() }.value
 	}
 	
-	/// Upgrades the given ports from prebuilt archives only, with one administrator prompt (or none with the helper). With the helper, `onOutput` receives the log while the command runs.
-	public static func upgrade(_ names: [String], onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	/// Upgrades the given ports with one administrator prompt (or none with the helper). By default only prebuilt archives are used and the upgrade fails instead of compiling. With the helper, `onOutput` receives the log while the command runs.
+	public static func upgrade(_ names: [String], buildFromSource: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.upgrade(names, onOutput: onOutput)
+			let result = MacPortsPackageChecker.upgrade(names, buildFromSource: buildFromSource, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
 	}
