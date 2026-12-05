@@ -46,8 +46,38 @@ enum MacPortsParser {
 		PortAction.isValidPortName(name)
 	}
 	
+	/// Ports that replace a formula under a name that can't be derived from it.
+	private static let renamed = [
+		"aribb24": "libaribb24", "ffmpeg-full": "ffmpeg", "gnupg": "gnupg2", "gtk+": "gtk2",
+		"guile": "guile-3.0", "midnight-commander": "mc", "samba": "samba4",
+		"gcc": "gcc15", "gdk-pixbuf": "gdk-pixbuf2", "jpeg-xl": "libjxl", "krb5": "kerberos5",
+		"sqlite": "sqlite3", "whisper.cpp": "whisper"
+	]
+	
+	/// Formulae whose port name carries the major version, so the installed version is needed to pick it.
+	private static let versionedPrefixes = ["node": "nodejs", "dotnet": "dotnet-sdk-"]
+	
+	static func needsInstalledVersion(_ formula: String) -> Bool { versionedPrefixes[formula] != nil }
+	
+	/// The MacPorts name for a formula that goes by a different one, if it is known.
+	static func substitute(forHomebrewFormula name: String, installedVersion: String? = nil) -> String? {
+		if let port = renamed[name] { return port }
+		let parts = name.split(separator: "@", maxSplits: 1).map(String.init)
+		guard let base = parts.first, let prefix = versionedPrefixes[base],
+			  let major = (parts.count == 2 ? parts[1] : installedVersion)?.prefix(while: \.isNumber), !major.isEmpty else { return nil }
+		return prefix + major
+	}
+	
+	/// Whether a port was matched to a formula through the table of different names.
+	static func isSubstitute(_ port: String, forHomebrewFormula name: String) -> Bool {
+		if renamed[name] == port { return true }
+		guard let prefix = versionedPrefixes[String(name.prefix { $0 != "@" })], port.hasPrefix(prefix) else { return false }
+		return port.dropFirst(prefix.count).allSatisfy(\.isNumber)
+	}
+	
 	/// Candidate MacPorts names for a Homebrew formula name.
-	static func candidateNames(forHomebrewFormula name: String) -> [String] {
+	static func candidateNames(forHomebrewFormula name: String, installedVersion: String? = nil) -> [String] {
+		if let port = substitute(forHomebrewFormula: name, installedVersion: installedVersion) { return [port] }
 		var names = [name, name.replacingOccurrences(of: "@", with: "").replacingOccurrences(of: ".", with: ""), name.replacingOccurrences(of: "+", with: "")]
 		names.append(name.replacingOccurrences(of: "@", with: "").replacingOccurrences(of: ".", with: "").replacingOccurrences(of: "+", with: ""))
 		if name.hasPrefix("python-tk@") {
@@ -129,12 +159,18 @@ enum MacPortsPackageChecker {
 		let darwin = SystemInfo.darwinMajor
 		let arch = SystemInfo.machine
 		
-		for candidate in MacPortsParser.candidateNames(forHomebrewFormula: name) where MacPortsParser.isValidPortName(candidate) {
+		for candidate in candidates(forHomebrewFormula: name) {
 			guard let url = URL(string: "https://packages.macports.org/\(candidate)/"), let html = Network.get(url),
 				  let version = MacPortsParser.newestArchiveVersion(inListing: html, port: candidate, darwin: darwin, arch: arch) else { continue }
 			return PackageUpdate.Alternative(manager: .macPorts, name: candidate, version: version)
 		}
 		return nil
+	}
+	
+	/// The names worth looking up for a formula.
+	static func candidates(forHomebrewFormula name: String) -> [String] {
+		let version = MacPortsParser.needsInstalledVersion(name) ? HomebrewClient.installedVersion(of: name) : nil
+		return MacPortsParser.candidateNames(forHomebrewFormula: name, installedVersion: version).filter(MacPortsParser.isValidPortName)
 	}
 	
 	/// Upgrades the given ports. By default only prebuilt archives are used (`-b`); `buildFromSource` allows compiling.

@@ -473,6 +473,11 @@ private final class FakeBackend: SwitchBackend, @unchecked Sendable {
 	var unavailableReason: String?
 	var installable: Set<String>
 	var failingRemovals = Set<String>()
+	/// For a formula, those that need it. Like Homebrew, it is refused while any of them is installed.
+	var neededBy = [String: [String]]()
+	/// A port that makes `port install` give up, leaving the ports after it uninstalled.
+	var brokenPort: String?
+	private(set) var batches = [[PortAction]]()
 	var alreadyGone = Set<String>()
 	private(set) var actions = [PortAction]()
 	private(set) var removed = [String]()
@@ -486,20 +491,83 @@ private final class FakeBackend: SwitchBackend, @unchecked Sendable {
 	
 	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) -> [CommandRunner.Result] {
 		self.actions = actions
+		batches.append(actions)
 		whileInstalling?()
-		for case .install(let ports, _, _) in actions { active.formUnion(ports.filter(installable.contains)) }
-		onOutput(portResult.output)
-		return [portResult]
+		var result = portResult
+		for case .install(let ports, _, _) in actions {
+			for port in ports {
+				if port == brokenPort {
+					result = .init(status: 1, output: "Error: Failed to build \(port): command execution failed")
+					break
+				}
+				if installable.contains(port) { active.insert(port) }
+			}
+		}
+		onOutput(result.output)
+		return [result]
 	}
 	
 	func activePorts() -> Set<String> { active }
-	func isInstalled(formula: String) -> Bool { !alreadyGone.contains(formula) && !removed.contains(formula) }
+	/// Formulae with more than one version installed.
+	var versions = [String: [String]]()
+	var cannotList = Set<String>()
+	var silentlyKeeps = Set<String>()
+	
+	func isInstalled(formula: String) -> Bool { !((try? installedVersions(formula: formula)) ?? ["?"]).isEmpty }
+	
+	func installedVersions(formula: String) throws -> [String] {
+		if cannotList.contains(formula) { throw HomebrewProblem(message: "Error: brew is busy") }
+		if alreadyGone.contains(formula) || removed.contains(formula) { return [] }
+		return versions[formula] ?? ["1.0"]
+	}
 	
 	func uninstall(formula: String) -> CommandRunner.Result {
 		if failingRemovals.contains(formula) { return .init(status: 1, output: "Error: \(formula) is required by something") }
+		let needing = (neededBy[formula] ?? []).filter(isInstalled(formula:))
+		if !needing.isEmpty {
+			return .init(status: 1, output: "Error: Refusing to uninstall /usr/local/Cellar/\(formula)/1.0\nbecause it is required to build \(Failures.list(needing)), which are currently installed.")
+		}
+		if silentlyKeeps.contains(formula) { return .init(status: 0, output: "") }
+		if let installed = versions[formula], installed.count > 1 {
+			versions[formula] = Array(installed.dropLast())
+			return .init(status: 0, output: "Uninstalled one version of \(formula)")
+		}
 		removed.append(formula)
 		return .init(status: 0, output: "Uninstalled \(formula)")
 	}
+}
+
+final class SubstituteTests: XCTestCase {
+	
+	func testFormulaeWithOtherNamesInMacPorts() {
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "ffmpeg-full"), ["ffmpeg"])
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "gtk+"), ["gtk2"])
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "node", installedVersion: "26.8.2"), ["nodejs26"])
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "node@22"), ["nodejs22"])
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "dotnet", installedVersion: "10.0.400"), ["dotnet-sdk-10"])
+		XCTAssertNil(MacPortsParser.substitute(forHomebrewFormula: "node"), "Without a version there is nothing to pick")
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "jpeg-xl"), ["libjxl"])
+		XCTAssertEqual(MacPortsParser.candidateNames(forHomebrewFormula: "whisper.cpp"), ["whisper"])
+		XCTAssertNil(MacPortsParser.substitute(forHomebrewFormula: "zstd"))
+		XCTAssertTrue(MacPortsParser.isSubstitute("nodejs26", forHomebrewFormula: "node"))
+		XCTAssertFalse(MacPortsParser.isSubstitute("zstd", forHomebrewFormula: "zstd"))
+	}
+	
+	func testBlockedFormulaeAreGroupedByCauseAndRecorded() {
+		let updates = ["a", "b", "c", "d"].map { PackageUpdate(manager: .homebrew, name: $0, installedVersion: "1", availableVersion: "2", state: .wouldCompile(reason: "")) }
+		let plan = PackageSwitch.plan(selected: updates, reverseDependencies: ["a": ["x"], "b": ["x"]], alternative: { $0 == "x" || $0 == "c" ? nil : $0 })
+		let blocked = plan.blocked.map { SwitchPreview.Blocked(package: $0.package, reason: $0.reason, blocker: $0.blocker, problem: $0.problem) }
+		let preview = SwitchPreview(groups: [[.init(formula: "d", port: "d", portVersion: nil, installedVersion: nil, isOlder: false, isPulledIn: false)]],
+									blocked: blocked, outdatedIndex: [], planGroups: plan.groups)
+		XCTAssertEqual(preview.causes.map(\.title), ["x has no MacPorts equivalent", "c has no MacPorts equivalent"])
+		XCTAssertEqual(preview.causes.first?.packages.map(\.package), ["a", "b"])
+		XCTAssertEqual(preview.totals, "4 selected: 1 can move, 3 stay in Homebrew.")
+		let result = HomebrewClient.executeSwitchBlocking(preview, backend: FakeBackend(installable: ["d"]), onOutput: nil)
+		XCTAssertEqual(result.status, 0)
+		XCTAssertTrue(result.output.contains("x has no MacPorts equivalent: a, b"))
+		XCTAssertTrue(result.summary?.contains("Not attempted (3):") == true)
+	}
+	
 }
 
 final class SwitchExecutionTests: XCTestCase {
@@ -526,13 +594,75 @@ final class SwitchExecutionTests: XCTestCase {
 		XCTAssertTrue(result.output.contains("MacPorts did not install c") && result.output.contains("MacPorts did not install x"))
 	}
 	
-	func testAFailedRemovalStopsOnlyItsOwnGroup() {
-		let backend = FakeBackend(installable: ["a", "b", "x"])
+	func testAFailedRemovalDoesNotStopTheOthers() {
+		let backend = FakeBackend(installable: ["a", "b", "c", "x"])
 		backend.failingRemovals = ["b"]
-		let result = HomebrewClient.executeSwitchBlocking(preview([["b", "a"], ["x"]]), backend: backend, onOutput: nil)
-		XCTAssertEqual(backend.removed, ["x"], "The group stops at b, the other group carries on")
+		backend.neededBy = ["a": ["b"]]
+		let result = HomebrewClient.executeSwitchBlocking(preview([["b", "a", "c"], ["x"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, ["c", "x"], "a stays because b needs it; everything else moves")
 		XCTAssertEqual(result.status, 1)
-		XCTAssertTrue(result.output.contains("Stopped this group at b"))
+		XCTAssertTrue(result.isPartial)
+		XCTAssertEqual(result.failedFormulae.map(\.formula), ["b"])
+	}
+	
+	func testARefusedFormulaIsRetriedAfterTheOneThatNeedsIt() {
+		let backend = FakeBackend(installable: ["a", "b", "c"])
+		backend.neededBy = ["a": ["b"], "b": ["c"]]
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a", "b", "c"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, ["c", "b", "a"])
+		XCTAssertEqual(result.status, 0)
+		XCTAssertEqual(result.failedFormulae, [])
+	}
+	
+	func testOnlyTheFormulaNeededFromOutsideIsAtFault() {
+		let backend = FakeBackend(installable: ["a", "b", "c"])
+		backend.neededBy = ["a": ["b"], "b": ["outsider"]]
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a", "b", "c"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, ["c"])
+		XCTAssertEqual(result.failedFormulae.map(\.formula), ["b"])
+		XCTAssertTrue(result.output.contains("a: needed to build b, which stays in Homebrew"))
+	}
+	
+	func testABrokenInstallDoesNotBlockLaterGroups() {
+		let backend = FakeBackend(installable: ["a", "x", "y"])
+		backend.brokenPort = "m"
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a"], ["m"], ["x"], ["y"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, ["a", "x", "y"])
+		XCTAssertEqual(backend.batches.count, 2)
+		XCTAssertEqual(backend.batches[1].count, 2, "Each remaining group is tried on its own; the broken one is not repeated")
+		XCTAssertEqual(result.failedFormulae.map(\.formula), ["m"])
+	}
+	
+	func testEveryInstalledVersionIsRemovedBeforeAFormulaCountsAsMoved() {
+		let backend = FakeBackend(installable: ["node", "libuv"])
+		backend.versions = ["node": ["26.7.0", "26.8.2"]]
+		backend.neededBy = ["libuv": ["node"]]
+		let result = HomebrewClient.executeSwitchBlocking(preview([["libuv", "node"]]), backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, ["node", "libuv"])
+		XCTAssertEqual(result.status, 0)
+		XCTAssertTrue(result.output.contains("Homebrew still has node 26.7.0. Removing that too"))
+	}
+	
+	func testAVersionThatWillNotGoIsExplained() {
+		let backend = FakeBackend(installable: ["a", "b"])
+		backend.silentlyKeeps = ["a"]
+		backend.cannotList = ["b"]
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a", "b"]]), backend: backend, onOutput: nil)
+		XCTAssertNotEqual(result.status, 0)
+		XCTAssertEqual(backend.removed, [])
+		XCTAssertTrue(result.summary?.contains("a: Homebrew reported success, but version 1.0 is still installed") == true)
+		XCTAssertTrue(result.summary?.contains("b: Homebrew could not say whether it is installed. Error: brew is busy") == true)
+	}
+	
+	func testEveryFailureHasAReason() throws {
+		XCTAssertEqual(Failures.removalProblem(.init(status: 2, output: "")), "brew exited with status 2 and printed nothing")
+		XCTAssertEqual(Failures.removalProblem(.init(status: 1, output: "x\nPermission denied\n")), "Homebrew said: Permission denied")
+		XCTAssertEqual(try HomebrewClient.parseVersions(of: "node", result: .init(status: 0, output: "node 26.7.0 26.8.2\n")), ["26.7.0", "26.8.2"])
+		XCTAssertEqual(try HomebrewClient.parseVersions(of: "node", result: .init(status: 1, output: "")), [])
+		XCTAssertThrowsError(try HomebrewClient.parseVersions(of: "node", result: .init(status: 1, output: "Error: locked")))
+		
+		let result = HomebrewClient.executeSwitchBlocking(preview([["m"]]), backend: FakeBackend(installable: []), onOutput: nil)
+		XCTAssertTrue(result.summary?.contains("MacPorts did not install m. MacPorts gave no error message") == true)
 	}
 	
 	func testAFormulaAlreadyRemovedIsSkipped() {

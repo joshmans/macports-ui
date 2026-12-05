@@ -156,12 +156,29 @@ struct SwitchSheet: View {
 		names.prefix(6).joined(separator: ", ") + (names.count > 6 ? " and \(names.count - 6) more" : "")
 	}
 	
+	private func blockedRow(_ item: SwitchPreview.Blocked) -> some View {
+		HStack(alignment: .firstTextBaseline) {
+			Text("• \(item.package): \(item.reason)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+			Spacer()
+			if hidden.contains(item.package) {
+				Text("Hidden").font(.caption).foregroundStyle(.secondary)
+				Button("Undo") { hidden.unhide([item.package]) }.buttonStyle(.link)
+			} else {
+				Button("Hide") { hidden.hide([HeldFormula(formula: item.package, reason: item.reason)]) }.buttonStyle(.link)
+					.help("Stop offering \(item.package) for migration")
+			}
+		}
+	}
+	
 	private func review(_ preview: SwitchPreview) -> some View {
 		VStack(alignment: .leading, spacing: 0) {
 			ScrollView {
 				VStack(alignment: .leading, spacing: 14) {
 					Text(preview.canSwitch ? "Switch \(preview.formulaCount) package\(preview.formulaCount == 1 ? "" : "s") to MacPorts?" : "Nothing can be switched")
 						.font(.title3.bold())
+					if !preview.blocked.isEmpty {
+						Text(preview.totals).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+					}
 					if preview.canSwitch {
 						Text("Every MacPorts port is installed first. A Homebrew formula is uninstalled only after all ports of its group are confirmed installed, dependents first. Homebrew never removes anything else, and nothing is forced.")
 							.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -184,6 +201,7 @@ struct SwitchSheet: View {
 									if let version = entry.portVersion { Text(version).foregroundStyle(.secondary).monospacedDigit() }
 									if entry.isOlder { Text("older than your \(entry.installedVersion ?? "")").font(.caption).foregroundStyle(.orange) }
 									if entry.isPulledIn { Text("depends on your selection").font(.caption).foregroundStyle(.secondary) }
+									if let note = entry.substitutionNote { Text(note).font(.caption).foregroundStyle(.orange) }
 									if let names = preview.compiles[entry.port] {
 										Image(systemName: "hammer.fill").foregroundStyle(.orange).help("Compiles \(names.joined(separator: ", "))")
 									}
@@ -204,16 +222,15 @@ struct SwitchSheet: View {
 									.help("Stop offering these for migration")
 							}
 						}
-						ForEach(preview.blocked) { item in
-							HStack(alignment: .firstTextBaseline) {
-								Text("• \(item.package): \(item.reason)").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-								Spacer()
-								if hidden.contains(item.package) {
-									Text("Hidden").font(.caption).foregroundStyle(.secondary)
-									Button("Undo") { hidden.unhide([item.package]) }.buttonStyle(.link)
-								} else {
-									Button("Hide") { hidden.hide([HeldFormula(formula: item.package, reason: item.reason)]) }.buttonStyle(.link)
-										.help("Stop offering \(item.package) for migration")
+						ForEach(preview.causes) { cause in
+							if cause.packages.count == 1, let item = cause.packages.first {
+								blockedRow(item)
+							} else {
+								DisclosureGroup {
+									VStack(spacing: 6) { ForEach(cause.packages) { blockedRow($0) } }
+										.padding(.leading, 6).padding(.top, 4)
+								} label: {
+									Text("\(cause.title) · holds back \(cause.packages.count)").font(.callout).fixedSize(horizontal: false, vertical: true)
 								}
 							}
 						}

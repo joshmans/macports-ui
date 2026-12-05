@@ -85,7 +85,7 @@ enum PackageSwitch {
 		var groups = [Group]()
 		
 		/// Selected packages that cannot be switched, with the reason.
-		var blocked = [(package: String, reason: String)]()
+		var blocked = [(package: String, reason: String, blocker: String?, problem: String?)]()
 	}
 	
 	/// The largest group that will be switched in one go. A group is installed with prebuilt archives only and removed from Homebrew only after every port in it is confirmed installed, so size is about time and review effort, not about safety.
@@ -127,11 +127,11 @@ enum PackageSwitch {
 		for name in selectedNames {
 			let members = closure(of: name, reverseDependencies: reverseDependencies)
 			if members.count > maximumGroupSize {
-				plan.blocked.append((name, "It would pull in \(members.count) packages (limit \(maximumGroupSize))"))
+				plan.blocked.append((name, "It would pull in \(members.count) packages (limit \(maximumGroupSize))", nil, nil))
 			} else if let missing = ([name] + members.subtracting([name]).sorted()).first(where: { port(for: $0) == nil }) {
-				plan.blocked.append((name, missing == name ? "No MacPorts equivalent" : "\(missing) depends on it and has no MacPorts equivalent"))
+				plan.blocked.append((name, missing == name ? "No MacPorts equivalent" : "\(missing) depends on it and has no MacPorts equivalent", missing, "has no MacPorts equivalent"))
 			} else if let held = ([name] + members.subtracting([name]).sorted()).first(where: { obstacle($0) != nil }), let reason = obstacle(held) {
-				plan.blocked.append((name, held == name ? reason.prefix(1).uppercased() + reason.dropFirst() : "\(held), which depends on it, is \(reason)"))
+				plan.blocked.append((name, held == name ? reason.prefix(1).uppercased() + reason.dropFirst() : "\(held), which depends on it, is \(reason)", held, "is \(reason)"))
 			} else {
 				viable.append((members, [name]))
 			}
@@ -151,7 +151,7 @@ enum PackageSwitch {
 		
 		for entry in merged {
 			guard entry.members.count <= maximumGroupSize else {
-				for name in entry.selected { plan.blocked.append((name, "Together with the other selected packages it would pull in \(entry.members.count) packages (limit \(maximumGroupSize)). Select fewer at once.")) }
+				for name in entry.selected { plan.blocked.append((name, "Together with the other selected packages it would pull in \(entry.members.count) packages (limit \(maximumGroupSize)). Select fewer at once.", nil, nil)) }
 				continue
 			}
 			let ports = Dictionary(uniqueKeysWithValues: entry.members.compactMap { member in port(for: member).map { (member, $0) } })

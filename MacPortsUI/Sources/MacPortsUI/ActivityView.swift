@@ -126,7 +126,7 @@ struct ActivityDetail: View {
 				Text("Waiting for the items before it. MacPorts runs one change at a time.").font(.caption).foregroundStyle(.secondary)
 			}
 			if let summary = job.summary {
-				SummaryBox(text: summary, isFailure: job.status == .failed)
+				SummaryBox(text: summary, isFailure: job.status == .failed, isSuccess: job.status == .succeeded)
 			}
 			if !job.failedFormulae.isEmpty { hideRow }
 			ScrollViewReader { proxy in
@@ -178,6 +178,7 @@ struct SummaryBox: View {
 	
 	let text: String
 	let isFailure: Bool
+	var isSuccess = false
 	
 	var body: some View {
 		ScrollView {
@@ -189,7 +190,7 @@ struct SummaryBox: View {
 		}
 		// As tall as the text needs, up to a limit, so it never pushes the log away.
 		.frame(height: min(150, CGFloat(estimatedLines) * 17 + 18))
-		.background((isFailure ? Color.red : Color.orange).opacity(0.12))
+		.background((isFailure ? Color.red : isSuccess ? Color.green : Color.orange).opacity(0.12))
 		.clipShape(RoundedRectangle(cornerRadius: 6))
 	}
 	

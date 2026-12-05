@@ -218,9 +218,12 @@ final class ActivityModel: ObservableObject {
 		let promptCancelled = result.status == Failures.promptCancelledStatus
 		if result.succeeded {
 			job.status = .succeeded
+			// A switch that worked can still have left part of the selection behind.
+			job.summary = result.summary
 		} else {
 			job.status = wasStopped || promptCancelled ? .cancelled : result.isPartial ? .partial : .failed
 			job.summary = result.summary ?? (promptCancelled ? Failures.promptCancelledMessage : Failures.summary(of: job.log))
+			if job.summary == nil && !wasStopped { job.summary = "It failed with exit status \(result.status) and no error message. The output below is all there is." }
 		}
 		if job.status == .failed || job.status == .partial { unseenFailures += 1 }
 		save()

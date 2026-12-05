@@ -74,6 +74,13 @@ public enum Failures {
 		return lines.count > limit ? shown + "\n… and \(lines.count - limit) more errors in the log." : shown
 	}
 	
+	/// What went wrong with a removal that Homebrew did not simply refuse. Never empty.
+	static func removalProblem(_ result: CommandRunner.Result) -> String {
+		if let error = errorLines(result.output).first { return error }
+		if let last = result.output.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).last(where: { !$0.isEmpty }) { return "Homebrew said: \(last)" }
+		return "brew exited with status \(result.status) and printed nothing"
+	}
+	
 	/// What `port` reported about one port, preferring a line that names it.
 	static func reason(forPort name: String, in output: String) -> String? {
 		let separators = CharacterSet(charactersIn: " :,'\"()")

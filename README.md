@@ -10,7 +10,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 - **Installed:** browse what you have, with disk usage, what each port is and what depends on it.
 - **Browse:** search the whole ports tree and install with a variant picker.
 - **Activity:** a queue of running and finished jobs with live output. Running jobs can be stopped, and the history is kept between launches.
-- **Migrate:** move Homebrew formulae to MacPorts. Each port is installed and verified before the Homebrew copy is removed. Prebuilt archives are used unless you agree to compile. Formulae that Homebrew would refuse to remove are found before anything is installed, and ones that can't move can be hidden.
+- **Migrate:** move Homebrew formulae to MacPorts. Each port is installed and verified before the Homebrew copy is removed. Prebuilt archives are used unless you agree to compile. Formulae that Homebrew would refuse to remove are found before anything is installed, and ones that can't move can be hidden. The preview shows how much of your selection can move and what holds back the rest, and matches formulae that MacPorts calls something else.
 - **Privileged helper (optional):** a small background service so you aren't asked for your administrator password on every change.
 
 ## Requirements
