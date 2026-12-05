@@ -17,8 +17,8 @@ IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="com.otstechs.macportsui"
 HELPER_ID="$APP_ID.helper"
 APP="build/MacPorts UI.app"
-VERSION="0.9"   # 0.9 = release candidate; becomes 1.0 after testing and bugfixes
-BUILD="1"
+VERSION="0.9.1"   # 0.9 = release candidate; becomes 1.0 after testing and bugfixes
+BUILD="2"
 
 echo "==> Building ($CONFIG)"
 swift build --package-path MacPortsUI -c "$CONFIG"
