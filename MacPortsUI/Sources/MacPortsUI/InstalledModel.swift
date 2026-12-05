@@ -34,6 +34,12 @@ final class InstalledModel: ObservableObject {
 	@Published var search = ""
 	@Published var selection: String?
 	@Published var pending: Pending?
+	@Published var sortOrder = [KeyPathComparator(\InstalledPort.name, comparator: .localizedStandard)]
+	
+	/// Bytes per active port. Measuring takes a while, so it arrives after the list.
+	@Published private(set) var sizes: [String: Int64]?
+	@Published private(set) var isMeasuring = false
+	private var sizeRequest = 0
 	
 	let activity: ActivityModel
 	let portInstalled = PortsClient.isInstalled
@@ -45,7 +51,11 @@ final class InstalledModel: ObservableObject {
 	}
 	
 	var visible: [InstalledPort] {
-		(ports ?? []).filter { port in
+		(ports ?? []).map { port -> InstalledPort in
+			var port = port
+			port.size = sizes?[port.name]
+			return port
+		}.filter { port in
 			switch filter {
 			case .all: return true
 			case .requested: return port.isRequested
@@ -53,7 +63,10 @@ final class InstalledModel: ObservableObject {
 			case .leaves: return port.isLeaf
 			}
 		}.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+			.sorted(using: sortOrder)
 	}
+	
+	var totalSize: Int64? { sizes.map { $0.values.reduce(0, +) } }
 	
 	var selectedPort: InstalledPort? { ports?.first { $0.id == selection } }
 	
@@ -66,6 +79,18 @@ final class InstalledModel: ObservableObject {
 		ports = await PortsClient.fetchInstalled()
 		if let selection, ports?.contains(where: { $0.id == selection }) != true { self.selection = nil }
 		isBusy = false
+		Task { await measure() }
+	}
+	
+	/// Measures disk usage. Only the result of the latest request is kept.
+	func measure() async {
+		sizeRequest += 1
+		let request = sizeRequest
+		isMeasuring = true
+		let measured = await PortsClient.diskUsage()
+		guard request == sizeRequest else { return }
+		sizes = measured
+		isMeasuring = false
 	}
 	
 	/// Asks MacPorts who depends on the port, then either blocks or asks for confirmation.
@@ -79,13 +104,13 @@ final class InstalledModel: ObservableObject {
 	
 	func uninstall(_ port: InstalledPort) {
 		activity.enqueue(title: "Uninstall \(port.name)", keys: [port.name], success: "Uninstalled \(port.name).", onFinish: { [weak self] in await self?.refresh() }) {
-			await PortsClient.uninstall(port.name, onOutput: $0)
+			await PortsClient.uninstall(port.name, cancellation: $0, onOutput: $1)
 		}
 	}
 	
 	func removeInactive() {
 		activity.enqueue(title: "Remove inactive versions", keys: ["@uninstall-inactive"], success: "Removed inactive versions.", onFinish: { [weak self] in await self?.refresh() }) {
-			await PortsClient.uninstallInactive(onOutput: $0)
+			await PortsClient.uninstallInactive(cancellation: $0, onOutput: $1)
 		}
 	}
 	

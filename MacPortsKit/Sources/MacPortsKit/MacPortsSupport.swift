@@ -138,14 +138,14 @@ enum MacPortsPackageChecker {
 	}
 	
 	/// Upgrades the given ports. By default only prebuilt archives are used (`-b`); `buildFromSource` allows compiling.
-	static func upgrade(_ names: [String], buildFromSource: Bool = false, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
-		run(.upgrade(ports: names, binaryOnly: !buildFromSource), onOutput: onOutput)
+	static func upgrade(_ names: [String], buildFromSource: Bool = false, cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
+		run(.upgrade(ports: names, binaryOnly: !buildFromSource), cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	/// Installs ports. By default only prebuilt archives are used (`-b`); `buildFromSource` allows compiling.
-	static func install(_ names: [String], variants: String = "", buildFromSource: Bool = false, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
+	static func install(_ names: [String], variants: String = "", buildFromSource: Bool = false, cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
 		guard MacPortsParser.isValidVariantSelection(variants) else { return .init(status: -1, output: "Invalid variants.") }
-		return run(.install(ports: names, variants: variants.split(separator: " ").map(String.init), binaryOnly: !buildFromSource), onOutput: onOutput)
+		return run(.install(ports: names, variants: variants.split(separator: " ").map(String.init), binaryOnly: !buildFromSource), cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	static func uninstall(_ name: String) -> CommandRunner.Result {
@@ -153,18 +153,18 @@ enum MacPortsPackageChecker {
 	}
 	
 	/// Refreshes the port index.
-	static func selfUpdate(onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
-		run(.selfUpdate, onOutput: onOutput)
+	static func selfUpdate(cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
+		run(.selfUpdate, cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	/// Runs one privileged action.
-	static func run(_ action: PortAction, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
-		runBatch([action], onOutput: onOutput).first ?? .init(status: -1, output: "Nothing was run.")
+	static func run(_ action: PortAction, cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> CommandRunner.Result {
+		runBatch([action], cancellation: cancellation, onOutput: onOutput).first ?? .init(status: -1, output: "Nothing was run.")
 	}
 	
 	/// Runs several privileged actions with a single administrator prompt.
-	static func runBatch(_ actions: [PortAction], onOutput: ((String) -> Void)? = nil) -> [CommandRunner.Result] {
-		PortPrivileges.runner.run(actions, onOutput: onOutput)
+	static func runBatch(_ actions: [PortAction], cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> [CommandRunner.Result] {
+		PortPrivileges.runner.run(actions, cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	/// The ports whose local index version differs from the prebuilt archive on the server. Installing those with `-b` would fail until the index is refreshed.

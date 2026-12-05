@@ -92,7 +92,7 @@ enum PrivilegedHelper {
 	// MARK: - Running
 	
 	/// Runs the actions through the helper. Returns `nil` if the helper cannot be reached, so the caller can fall back to the password prompt.
-	static func run(_ actions: [PortAction], onOutput: ((String) -> Void)? = nil) -> [CommandRunner.Result]? {
+	static func run(_ actions: [PortAction], cancellation: PortCancellation? = nil, onOutput: ((String) -> Void)? = nil) -> [CommandRunner.Result]? {
 		guard #available(macOS 13.0, *),
 			  let requirement = HelperConstants.requirement(identifier: HelperConstants.helperIdentifier, teamIdentifier: ownTeamIdentifier) else { return nil }
 		
@@ -111,14 +111,23 @@ enum PrivilegedHelper {
 		guard helperVersion == HelperConstants.protocolVersion else { return nil }
 		
 		let receiver = OutputReceiver(handler: onOutput)
+		let token = cancellation?.token ?? UUID().uuidString
+		cancellation?.setHandler { [weak connection] in
+			(connection?.remoteObjectProxyWithErrorHandler { _ in } as? PortHelperProtocol)?.stop(token: token)
+		}
+		defer { cancellation?.setHandler(nil) }
 		var results = [CommandRunner.Result]()
 		for action in actions {
+			if cancellation?.isCancelled == true {
+				results.append(.init(status: 130, output: "Stopped before it ran."))
+				continue
+			}
 			guard let arguments = action.arguments else { return results.isEmpty ? nil : results + [.init(status: -1, output: "Invalid port action.")] }
 			
 			let semaphore = DispatchSemaphore(value: 0)
 			var result: CommandRunner.Result?
 			let proxy = connection.remoteObjectProxyWithErrorHandler { _ in semaphore.signal() } as? PortHelperProtocol
-			proxy?.runPort(arguments: arguments, receiver: receiver) { status, output in
+			proxy?.runPort(arguments: arguments, token: token, receiver: receiver) { status, output in
 				result = CommandRunner.Result(status: status, output: output)
 				semaphore.signal()
 			}
@@ -135,8 +144,8 @@ enum PrivilegedHelper {
 /// Runs actions through the helper, falling back to the password prompt if the helper is not reachable.
 struct HelperPortRunner: PrivilegedPortRunner {
 	
-	func run(_ actions: [PortAction], onOutput: ((String) -> Void)?) -> [CommandRunner.Result] {
-		PrivilegedHelper.run(actions, onOutput: onOutput) ?? PromptingPortRunner().run(actions, onOutput: onOutput)
+	func run(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: ((String) -> Void)?) -> [CommandRunner.Result] {
+		PrivilegedHelper.run(actions, cancellation: cancellation, onOutput: onOutput) ?? PromptingPortRunner().run(actions, cancellation: cancellation, onOutput: onOutput)
 	}
 	
 }

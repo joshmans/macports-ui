@@ -99,7 +99,7 @@ final class BrowseModel: ObservableObject {
 		installFlow = nil
 		let title = buildFromSource ? "Build \(name) from source" : "Install \(name)"
 		activity.enqueue(title: title, keys: [name], success: "Installed \(name).", onFinish: { [weak self] in await self?.refreshInstalled() }) {
-			await PortsClient.install(name, variants: arguments, buildFromSource: buildFromSource, onOutput: $0)
+			await PortsClient.install(name, variants: arguments, buildFromSource: buildFromSource, cancellation: $0, onOutput: $1)
 		}
 	}
 	

@@ -21,7 +21,7 @@ struct RootView: View {
 		}
 	}
 	
-	@StateObject private var activity: ActivityModel
+	@ObservedObject private var activity: ActivityModel
 	@StateObject private var outdated: OutdatedModel
 	@StateObject private var installed: InstalledModel
 	@StateObject private var browse: BrowseModel
@@ -29,9 +29,8 @@ struct RootView: View {
 	@State private var section: Section? = .outdated
 	@State private var showingHelper = false
 	
-	init() {
-		let activity = ActivityModel()
-		_activity = StateObject(wrappedValue: activity)
+	init(activity: ActivityModel) {
+		self.activity = activity
 		_outdated = StateObject(wrappedValue: OutdatedModel(activity: activity))
 		_installed = StateObject(wrappedValue: InstalledModel(activity: activity))
 		_browse = StateObject(wrappedValue: BrowseModel(activity: activity))
@@ -73,19 +72,17 @@ struct RootView: View {
 		}
 	}
 	
-	@ViewBuilder private func row(for section: Section) -> some View {
-		let label = Label(section.rawValue, systemImage: section.symbol).tag(section)
-		if section == .activity {
-			if activity.activeCount > 0 {
-				label.badge(activity.activeCount)
-			} else if activity.unseenFailures > 0 {
-				label.badge(Text("!"))
-			} else {
-				label
-			}
-		} else {
-			label
-		}
+	/// One view whatever the badge shows, so the row stays the same selectable row while jobs come and go.
+	private func row(for section: Section) -> some View {
+		Label(section.rawValue, systemImage: section.symbol)
+			.badge(section == .activity ? activityBadge : nil)
+			.tag(section)
+	}
+	
+	/// The number of unfinished jobs, or a warning about a failure that has not been looked at.
+	private var activityBadge: Text? {
+		if activity.activeCount > 0 { return Text("\(activity.activeCount)") }
+		return activity.unseenFailures > 0 ? Text("!") : nil
 	}
 	
 	/// A short message when something was queued, with a way to see it.

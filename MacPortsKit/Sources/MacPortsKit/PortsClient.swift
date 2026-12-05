@@ -96,17 +96,17 @@ public enum PortsClient {
 	}
 	
 	/// Upgrades the given ports with one administrator prompt (or none with the helper). By default only prebuilt archives are used and the upgrade fails instead of compiling. With the helper, `onOutput` receives the log while the command runs.
-	public static func upgrade(_ names: [String], buildFromSource: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	public static func upgrade(_ names: [String], buildFromSource: Bool = false, cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.upgrade(names, buildFromSource: buildFromSource, onOutput: onOutput)
+			let result = MacPortsPackageChecker.upgrade(names, buildFromSource: buildFromSource, cancellation: cancellation, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
 	}
 	
 	/// Refreshes the port index.
-	public static func selfUpdate(onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	public static func selfUpdate(cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.selfUpdate(onOutput: onOutput)
+			let result = MacPortsPackageChecker.selfUpdate(cancellation: cancellation, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
 	}
@@ -163,6 +163,9 @@ public struct InstalledPort: Identifiable, Hashable, Sendable {
 	
 	/// Older versions that are installed but not active.
 	public let inactiveVersions: [String]
+	
+	/// The size in bytes of the files the active version installed, once it has been measured.
+	public var size: Int64? = nil
 }
 
 extension MacPortsParser {
@@ -177,6 +180,17 @@ extension MacPortsParser {
 								 isRequested: requested.contains(name), isLeaf: leaves.contains(name), isActive: current.isActive,
 								 inactiveVersions: entries.filter { !$0.isActive && $0.version != full }.map(\.version))
 		}.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+	}
+	
+	/// Parses `port space --units B` output, lines look like `13011769.0 B aom @3.15.3_0`. Warnings and the total are skipped.
+	static func parseSpace(_ output: String) -> [String: Int64] {
+		var sizes = [String: Int64]()
+		for line in output.split(separator: "\n") {
+			let parts = line.split(separator: " ")
+			guard parts.count >= 4, parts[1] == "B", parts[3].hasPrefix("@"), let bytes = Double(parts[0]), bytes >= 0, bytes < 1e18 else { continue }
+			sizes[String(parts[2])] = Int64(bytes)
+		}
+		return sizes
 	}
 	
 	/// Parses `port dependents NAME` output (`foo depends on NAME`).
@@ -204,6 +218,15 @@ extension PortsClient {
 		}.value
 	}
 	
+	/// The size in bytes of the files installed by each active port. This takes several seconds. `nil` if it could not be measured.
+	public static func diskUsage() async -> [String: Int64]? {
+		await Task.detached(priority: .utility) {
+			guard isInstalled else { return nil }
+			let result = CommandRunner.run(MacPortsPackageChecker.portPath, ["space", "--units", "B", "active"])
+			return result.status == 0 ? MacPortsParser.parseSpace(result.output) : nil
+		}.value
+	}
+	
 	/// The installed ports that depend on the given port.
 	public static func dependents(of name: String) async -> [String] {
 		guard PortAction.isValidPortName(name) else { return [] }
@@ -213,17 +236,17 @@ extension PortsClient {
 	}
 	
 	/// Uninstalls a port. MacPorts refuses if other ports depend on it, and that is never overridden.
-	public static func uninstall(_ name: String, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	public static func uninstall(_ name: String, cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.run(.uninstall(port: name), onOutput: onOutput)
+			let result = MacPortsPackageChecker.run(.uninstall(port: name), cancellation: cancellation, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
 	}
 	
 	/// Removes all inactive versions of all ports.
-	public static func uninstallInactive(onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	public static func uninstallInactive(cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.run(.uninstallInactive, onOutput: onOutput)
+			let result = MacPortsPackageChecker.run(.uninstallInactive, cancellation: cancellation, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
 	}

@@ -54,14 +54,20 @@ struct ActivityRow: View {
 	private var subtitle: String {
 		switch job.status {
 		case .queued: return "Waiting"
-		case .running: return "Running"
-		case .cancelled: return "Cancelled"
+		case .running: return job.isStopping ? "Stopping…" : "Running"
+		case .interrupted: return "Interrupted · \(when(job.startedAt ?? job.createdAt))"
+		case .cancelled:
+			return "\(job.startedAt == nil ? "Cancelled" : "Stopped") · \(when(job.finishedAt ?? job.createdAt))"
 		case .succeeded, .failed:
-			let when = (job.finishedAt ?? job.createdAt).formatted(date: .omitted, time: .shortened)
-			return "\(job.status == .failed ? "Failed" : "Done") at \(when) · \(durationText(job.duration))"
+			return "\(job.status == .failed ? "Failed" : "Done") \(when(job.finishedAt ?? job.createdAt)) · \(durationText(job.duration))"
 		}
 	}
 	
+}
+
+/// The time for today's items, with the date for older ones.
+private func when(_ date: Date) -> String {
+	date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
 }
 
 struct StatusIcon: View {
@@ -76,6 +82,7 @@ struct StatusIcon: View {
 			case .succeeded: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
 			case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
 			case .cancelled: Image(systemName: "minus.circle").foregroundStyle(.secondary)
+			case .interrupted: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
 			}
 		}
 		.frame(width: 18)
@@ -87,6 +94,7 @@ struct ActivityDetail: View {
 	
 	@ObservedObject var job: ActivityJob
 	let activity: ActivityModel
+	@State private var confirmingStop = false
 	
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
@@ -97,9 +105,16 @@ struct ActivityDetail: View {
 				if job.status == .queued {
 					Button("Cancel") { activity.cancel(job) }
 				}
+				if job.status == .running {
+					Button(job.isStopping ? "Stopping…" : "Stop…") { confirmingStop = true }
+						.disabled(job.isStopping)
+				}
 			}
-			if job.status == .running {
-				Text("Running. A command that has started can't be stopped safely, so wait for it to finish.").font(.caption).foregroundStyle(.secondary)
+			if job.isStopping {
+				Text("Stopping. This can take a few seconds. If a password dialog is still open, close it.").font(.caption).foregroundStyle(.secondary)
+			}
+			if job.status == .interrupted {
+				Text("The app quit while this was running, so how it ended isn't known. Check the Installed and Outdated screens.").font(.caption).foregroundStyle(.secondary)
 			}
 			if job.status == .queued {
 				Text("Waiting for the items before it. MacPorts runs one change at a time.").font(.caption).foregroundStyle(.secondary)
@@ -121,6 +136,12 @@ struct ActivityDetail: View {
 			.clipShape(RoundedRectangle(cornerRadius: 6))
 		}
 		.padding()
+		.confirmationDialog("Stop this job?", isPresented: $confirmingStop) {
+			Button("Stop", role: .destructive) { activity.cancel(job) }
+			Button("Keep Running", role: .cancel) {}
+		} message: {
+			Text("Stopping during a download or build is harmless. Stopping while files are being installed or removed can leave a port half done; running the action again usually fixes it.")
+		}
 	}
 	
 }

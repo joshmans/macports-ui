@@ -39,7 +39,7 @@ enum CommandRunner {
 	/// Runs a shell command as administrator, showing the standard macOS authentication dialog.
 	static func runAsAdministrator(_ executable: String, _ arguments: [String]) -> Result {
 		let command = ([executable] + arguments).map(shellQuote).joined(separator: " ")
-		let script = "do shell script \"\(command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges"
+		let script = "do shell script \"\(command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\" with administrator privileges without altering line endings"
 		return run("/usr/bin/osascript", ["-e", script])
 	}
 	

@@ -45,13 +45,13 @@ final class OutdatedModel: ObservableObject {
 		let what = names.count == 1 ? "Upgrade \(names[0])" : "Upgrade \(names.count) ports (\(names.prefix(3).joined(separator: ", "))\(names.count > 3 ? ", …" : ""))"
 		activity.enqueue(title: buildFromSource ? "\(what), compiling if needed" : what,
 						 keys: Set(names), success: "Upgrade finished.", onFinish: { [weak self] in await self?.refresh() }) {
-			await PortsClient.upgrade(names, buildFromSource: buildFromSource, onOutput: $0)
+			await PortsClient.upgrade(names, buildFromSource: buildFromSource, cancellation: $0, onOutput: $1)
 		}
 	}
 	
 	func refreshIndex() {
 		activity.enqueue(title: "Refresh port index", keys: ["@selfupdate"], success: "Port index refreshed.", onFinish: { [weak self] in await self?.refresh() }) {
-			await PortsClient.selfUpdate(onOutput: $0)
+			await PortsClient.selfUpdate(cancellation: $0, onOutput: $1)
 		}
 	}
 	

@@ -42,7 +42,7 @@ final class MigrateModelTests: XCTestCase {
 		let model = MigrateModel(activity: activity)
 		model.apply(formulae: [formula("wget", port: "wget")])
 		model.selection = ["wget"]
-		activity.enqueue(title: "busy", keys: ["wget"], success: "ok") { _ in
+		activity.enqueue(title: "busy", keys: ["wget"], success: "ok") { _, _ in
 			try? await Task.sleep(nanoseconds: 200_000_000)
 			return ActionResult(status: 0, output: "")
 		}

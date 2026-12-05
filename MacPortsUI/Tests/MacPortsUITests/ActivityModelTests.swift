@@ -26,8 +26,8 @@ final class ActivityModelTests: XCTestCase {
 		while activity.activeCount > 0, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
 	}
 	
-	private func command(_ name: String, _ recorder: Recorder, status: Int32 = 0, output: String = "") -> (@escaping @Sendable (String) -> Void) async -> ActionResult {
-		return { onOutput in
+	private func command(_ name: String, _ recorder: Recorder, status: Int32 = 0, output: String = "") -> ActivityJob.Command {
+		return { _, onOutput in
 			await recorder.begin(name)
 			onOutput("working on \(name)\n")
 			try? await Task.sleep(nanoseconds: 40_000_000)
@@ -65,14 +65,12 @@ final class ActivityModelTests: XCTestCase {
 		XCTAssertEqual(started, ["wget", "wget2"])
 	}
 	
-	func testCancelsOnlyQueuedJobs() async {
+	func testCancellingAQueuedJobMeansItNeverRuns() async {
 		let activity = ActivityModel()
 		let recorder = Recorder()
-		let first = activity.enqueue(title: "first", keys: ["a"], success: "ok", command: command("a", recorder))!
+		activity.enqueue(title: "first", keys: ["a"], success: "ok", command: command("a", recorder))!
 		let second = activity.enqueue(title: "second", keys: ["b"], success: "ok", command: command("b", recorder))!
 		try? await Task.sleep(nanoseconds: 10_000_000)
-		activity.cancel(first)
-		XCTAssertNotEqual(first.status, .cancelled, "A running command is never cancelled")
 		activity.cancel(second)
 		XCTAssertEqual(second.status, .cancelled)
 		await drain(activity)
@@ -108,9 +106,80 @@ final class ActivityModelTests: XCTestCase {
 	
 	func testEmptyOutputFallsBackToTheSuccessMessage() async {
 		let activity = ActivityModel()
-		activity.enqueue(title: "quiet", keys: ["q"], success: "All done.") { _ in ActionResult(status: 0, output: "") }
+		activity.enqueue(title: "quiet", keys: ["q"], success: "All done.") { _, _ in ActionResult(status: 0, output: "") }
 		await drain(activity)
 		XCTAssertEqual(activity.jobs.first?.log, "All done.")
+	}
+	
+	/// A command that runs until it is told to stop.
+	private let untilStopped: ActivityJob.Command = { cancellation, onOutput in
+		onOutput("compiling\n")
+		while !cancellation.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
+		return ActionResult(status: 130, output: "compiling")
+	}
+	
+	func testStoppingARunningJobMarksItStoppedAndTheQueueCarriesOn() async {
+		let activity = ActivityModel()
+		let recorder = Recorder()
+		let long = activity.enqueue(title: "long", keys: ["long"], success: "ok", command: untilStopped)!
+		activity.enqueue(title: "next", keys: ["next"], success: "ok", command: command("next", recorder))
+		try? await Task.sleep(nanoseconds: 30_000_000)
+		XCTAssertEqual(long.status, .running)
+		activity.cancel(long)
+		XCTAssertTrue(long.isStopping)
+		await drain(activity)
+		XCTAssertEqual(long.status, .cancelled)
+		XCTAssertTrue(long.log.hasSuffix("Stopped at your request."))
+		XCTAssertEqual(activity.unseenFailures, 0, "Stopping is not a failure")
+		let started = await recorder.started
+		XCTAssertEqual(started, ["next"])
+	}
+	
+	private func temporaryHistory() -> ActivityHistory {
+		let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+		addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+		return ActivityHistory(url: folder.appendingPathComponent("activity.json"))
+	}
+	
+	func testHistorySurvivesARelaunch() async {
+		let history = temporaryHistory()
+		let first = ActivityModel(history: history)
+		first.enqueue(title: "install wget", keys: ["wget"], success: "ok", command: command("wget", Recorder(), output: "installed"))
+		await drain(first)
+		let second = ActivityModel(history: history)
+		XCTAssertEqual(second.jobs.map(\.title), ["install wget"])
+		XCTAssertEqual(second.jobs.first?.status, .succeeded)
+		XCTAssertEqual(second.jobs.first?.log, "installed")
+		XCTAssertFalse(second.isPending("wget"))
+		second.clearFinished()
+		XCTAssertTrue(ActivityModel(history: history).jobs.isEmpty)
+	}
+	
+	func testJobsCutOffByAQuitAreNotRunAgain() async {
+		let history = temporaryHistory()
+		let first = ActivityModel(history: history)
+		let running = first.enqueue(title: "running", keys: ["a"], success: "ok", command: untilStopped)!
+		first.enqueue(title: "waiting", keys: ["b"], success: "ok", command: untilStopped)
+		try? await Task.sleep(nanoseconds: 30_000_000)
+		let relaunched = ActivityModel(history: history)
+		XCTAssertEqual(relaunched.jobs.map(\.status), [.interrupted, .cancelled])
+		XCTAssertEqual(relaunched.activeCount, 0)
+		first.cancel(first.jobs[1])
+		first.cancel(running)
+		await drain(first)
+	}
+	
+	func testHistoryKeepsTheNewestRecordsAndTheEndOfLongLogs() {
+		let history = temporaryHistory()
+		let records = (0..<120).map {
+			ActivityHistory.Record(id: UUID(), title: "\($0)", keys: [], status: "succeeded", log: String(repeating: "x", count: $0 == 119 ? 150_000 : 1) + "END", createdAt: Date())
+		}
+		history.save(records)
+		let loaded = history.load()
+		XCTAssertEqual(loaded.count, ActivityHistory.maximumRecords)
+		XCTAssertEqual(loaded.first?.title, "20")
+		XCTAssertLessThan(loaded.last!.log.count, ActivityHistory.maximumLogLength + 10)
+		XCTAssertTrue(loaded.last!.log.hasSuffix("END"))
 	}
 	
 }

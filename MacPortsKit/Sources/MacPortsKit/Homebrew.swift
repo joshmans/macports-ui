@@ -2,7 +2,7 @@
 //  Homebrew.swift
 //  MacPortsKit
 //
-//  Moving Homebrew formulae over to prebuilt MacPorts ports.
+//  Moving Homebrew formulae over to MacPorts ports.
 //
 
 import Foundation
@@ -26,14 +26,18 @@ enum HomebrewBottles {
 	
 }
 
-/// The prebuilt MacPorts port that could replace a Homebrew formula.
+/// The MacPorts port that could replace a Homebrew formula.
 public struct MacPortsAlternative: Hashable, Sendable {
 	public let name: String
 	public let version: String
 	
-	public init(name: String, version: String) {
+	/// Whether an archive for this Mac exists. Otherwise switching compiles the port.
+	public let isPrebuilt: Bool
+	
+	public init(name: String, version: String, isPrebuilt: Bool = true) {
 		self.name = name
 		self.version = version
+		self.isPrebuilt = isPrebuilt
 	}
 }
 
@@ -50,7 +54,7 @@ public struct HomebrewFormula: Identifiable, Hashable, Sendable {
 	/// Why Homebrew would have to compile it, if it would.
 	public let reason: String?
 	
-	/// The prebuilt MacPorts equivalent, if one exists.
+	/// The MacPorts equivalent, if one exists.
 	public let alternative: MacPortsAlternative?
 	
 	public init(name: String, installedVersion: String, availableVersion: String, hasBottle: Bool, reason: String?, alternative: MacPortsAlternative?) {
@@ -102,6 +106,17 @@ public struct SwitchPreview: Sendable {
 	
 	let planGroups: [PackageSwitch.Group]
 	
+	/// For each port that cannot be installed from archives alone, what would be compiled: the port itself, dependencies, or both.
+	public internal(set) var compiles: [String: [String]] = [:]
+	
+	/// Everything known to need compiling.
+	public var wouldCompile: [String] { Set(compiles.values.joined()).sorted() }
+	
+	/// The number of groups that can move without compiling anything.
+	public var prebuiltGroupCount: Int {
+		groups.filter { group in group.allSatisfy { compiles[$0.port] == nil } }.count
+	}
+	
 	public var formulaCount: Int { groups.reduce(0) { $0 + $1.count } }
 	public var canSwitch: Bool { !groups.isEmpty }
 	
@@ -126,7 +141,7 @@ public enum HomebrewClient {
 	
 	// MARK: - Outdated formulae
 	
-	/// Lists outdated formulae, whether Homebrew could upgrade each without compiling, and the prebuilt MacPorts equivalent of each.
+	/// Lists outdated formulae, whether Homebrew could upgrade each without compiling, and the MacPorts equivalent of each.
 	public static func fetchOutdated() async -> [HomebrewFormula] {
 		await Task.detached(priority: .userInitiated) { fetchOutdatedBlocking() }.value
 	}
@@ -154,8 +169,8 @@ public enum HomebrewClient {
 		let lock = NSLock()
 		var alternatives = [String: MacPortsAlternative]()
 		DispatchQueue.concurrentPerform(iterations: names.count) { index in
-			guard let found = MacPortsPackageChecker.equivalent(forHomebrewFormula: names[index]) else { return }
-			lock.lock(); alternatives[names[index]] = MacPortsAlternative(name: found.name, version: found.version); lock.unlock()
+			guard let found = MacPortsPackageChecker.alternative(forHomebrewFormula: names[index]) else { return }
+			lock.lock(); alternatives[names[index]] = found; lock.unlock()
 		}
 		
 		let outdatedNames = Set(names)
@@ -242,7 +257,7 @@ public enum HomebrewClient {
 		let lock = NSLock()
 		var found = [String: MacPortsAlternative?]()
 		DispatchQueue.concurrentPerform(iterations: wanted.count) { index in
-			let alternative = MacPortsPackageChecker.equivalent(forHomebrewFormula: wanted[index]).map { MacPortsAlternative(name: $0.name, version: $0.version) }
+			let alternative = MacPortsPackageChecker.alternative(forHomebrewFormula: wanted[index])
 			lock.lock(); found[wanted[index]] = .some(alternative); lock.unlock()
 		}
 		known.merge(found) { first, _ in first }
@@ -255,7 +270,7 @@ public enum HomebrewClient {
 		// Prebuilt archives are published for the newest port versions. A stale local index asks for versions that no longer exist.
 		let planned = Set(plan.groups.flatMap { $0.ports.values })
 		var archiveVersions = [String: String]()
-		for alternative in known.values.compactMap({ $0 }) where planned.contains(alternative.name) { archiveVersions[alternative.name] = alternative.version }
+		for alternative in known.values.compactMap({ $0 }) where planned.contains(alternative.name) && alternative.isPrebuilt { archiveVersions[alternative.name] = alternative.version }
 		let outdatedIndex = MacPortsPackageChecker.portsWithOutdatedIndex(archiveVersions)
 		
 		let installedVersions = Dictionary(uniqueKeysWithValues: selected.map { ($0.name, $0.installedVersion) })
@@ -268,28 +283,56 @@ public enum HomebrewClient {
 										   installedVersion: installed.map(PackageVersions.base), isOlder: older, isPulledIn: group.pulledIn.contains(formula))
 			}
 		}
-		return SwitchPreview(groups: groups, blocked: plan.blocked.map { .init(package: $0.package, reason: $0.reason) }, outdatedIndex: outdatedIndex, planGroups: plan.groups)
+		var preview = SwitchPreview(groups: groups, blocked: plan.blocked.map { .init(package: $0.package, reason: $0.reason) }, outdatedIndex: outdatedIndex, planGroups: plan.groups)
+		
+		// A prebuilt port can still depend on one that has no archive.
+		let mustBuild = Set(known.values.compactMap { $0 }.filter { !$0.isPrebuilt }.map(\.name))
+		let cache = ArchiveCache()
+		let ports = preview.ports
+		var compiles = [String: [String]]()
+		DispatchQueue.concurrentPerform(iterations: ports.count) { index in
+			let port = ports[index]
+			let missing = MacPortsPackageChecker.dependencies(of: port, cache: cache).missing
+			let names = compileList(port: port, portIsPrebuilt: !mustBuild.contains(port), dependencies: missing)
+			guard !names.isEmpty else { return }
+			lock.lock(); compiles[port] = names; lock.unlock()
+		}
+		preview.compiles = compiles
+		return preview
+	}
+	
+	/// What installing a port would compile. Dependencies that could not be checked are not counted.
+	static func compileList(port: String, portIsPrebuilt: Bool, dependencies: [PlannedDependency]) -> [String] {
+		(portIsPrebuilt ? [] : [port]) + dependencies.filter { $0.isPrebuilt == false }.map(\.name)
 	}
 	
 	/// Switches the previewed formulae to MacPorts.
 	///
-	/// Every port is installed first, from prebuilt archives only. A group of Homebrew formulae is uninstalled only after all of its ports are confirmed installed, dependents first, and the group stops at the first removal that fails. The returned status is 0 only if every group was fully switched.
-	public static func executeSwitch(_ preview: SwitchPreview, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
-		await Task.detached { executeSwitchBlocking(preview, onOutput: onOutput) }.value
+	/// Every port is installed first, from prebuilt archives only unless `buildFromSource` allows compiling. A group of Homebrew formulae is uninstalled only after all of its ports are confirmed installed, dependents first, and the group stops at the first removal that fails. The returned status is 0 only if every group was fully switched.
+	public static func executeSwitch(_ preview: SwitchPreview, buildFromSource: Bool = false, cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+		await Task.detached { executeSwitchBlocking(preview, buildFromSource: buildFromSource, cancellation: cancellation, onOutput: onOutput) }.value
 	}
 	
-	static func executeSwitchBlocking(_ preview: SwitchPreview, backend: SwitchBackend = LiveSwitchBackend(), onOutput: (@Sendable (String) -> Void)?) -> ActionResult {
+	static func executeSwitchBlocking(_ preview: SwitchPreview, buildFromSource: Bool = false, cancellation: PortCancellation? = nil, backend: SwitchBackend = LiveSwitchBackend(), onOutput: (@Sendable (String) -> Void)?) -> ActionResult {
 		let log = LogBuffer(forward: onOutput)
 		if let problem = backend.unavailableReason { return ActionResult(status: -1, output: problem) }
 		
 		let ports = preview.ports
-		log.add("Installing \(ports.count) MacPorts port(s) from prebuilt archives…\n")
+		log.add("Installing \(ports.count) MacPorts port(s)\(buildFromSource ? ", compiling where there is no archive" : " from prebuilt archives")…\n")
 		
 		// Refreshing a stale index and installing share one administrator prompt. Installs are split into chunks to keep each command short.
 		var actions = [PortAction]()
 		if !preview.outdatedIndex.isEmpty { actions.append(.selfUpdate) }
-		for chunk in ports.chunked(into: 100) { actions.append(.install(ports: chunk, variants: [], binaryOnly: true)) }
-		backend.runPortActions(actions, onOutput: { log.add($0) })
+		for chunk in ports.chunked(into: 100) { actions.append(.install(ports: chunk, variants: [], binaryOnly: !buildFromSource)) }
+		backend.runPortActions(actions, cancellation: cancellation, onOutput: { log.add($0) })
+		
+		// Someone who stops a switch must be able to rely on Homebrew being left alone.
+		func stopped() -> ActionResult? {
+			guard cancellation?.isCancelled == true else { return nil }
+			log.add("\nStopped. Nothing more is removed from Homebrew.\n")
+			return ActionResult(status: 130, output: log.text)
+		}
+		if let result = stopped() { return result }
 		
 		// One call tells which ports ended up installed. Nothing leaves Homebrew unless its whole group is there.
 		let active = backend.activePorts()
@@ -302,6 +345,7 @@ public enum HomebrewClient {
 			}
 			var failed = false
 			for formula in group.formulae {
+				if let result = stopped() { return result }
 				guard backend.isInstalled(formula: formula) else {
 					log.add("\(formula): already removed from Homebrew.\n")
 					continue
@@ -331,7 +375,7 @@ protocol SwitchBackend {
 	/// A message if the switch cannot run at all.
 	var unavailableReason: String? { get }
 	
-	func runPortActions(_ actions: [PortAction], onOutput: @escaping (String) -> Void)
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void)
 	func activePorts() -> Set<String>
 	func isInstalled(formula: String) -> Bool
 	func uninstall(formula: String) -> CommandRunner.Result
@@ -346,8 +390,8 @@ struct LiveSwitchBackend: SwitchBackend {
 		return nil
 	}
 	
-	func runPortActions(_ actions: [PortAction], onOutput: @escaping (String) -> Void) {
-		_ = MacPortsPackageChecker.runBatch(actions, onOutput: onOutput)
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) {
+		_ = MacPortsPackageChecker.runBatch(actions, cancellation: cancellation, onOutput: onOutput)
 	}
 	
 	func activePorts() -> Set<String> { MacPortsPackageChecker.activePorts() }
@@ -380,6 +424,25 @@ extension Array {
 	func chunked(into size: Int) -> [[Element]] {
 		guard size > 0 else { return [self] }
 		return stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
+	}
+	
+}
+
+extension MacPortsPackageChecker {
+	
+	/// The MacPorts equivalent of a Homebrew formula: one with a prebuilt archive if there is one, otherwise one in the local index that would be compiled.
+	static func alternative(forHomebrewFormula name: String) -> MacPortsAlternative? {
+		if let found = equivalent(forHomebrewFormula: name) {
+			return MacPortsAlternative(name: found.name, version: found.version)
+		}
+		guard isInstalled else { return nil }
+		for candidate in MacPortsParser.candidateNames(forHomebrewFormula: name) where MacPortsParser.isValidPortName(candidate) {
+			let info = MacPortsParser.parseInfo(CommandRunner.run(portPath, ["info", "--index", "--name", "--version", "--revision", candidate]).output)
+			if info["name"]?.lowercased() == candidate.lowercased(), let version = info["version"] {
+				return MacPortsAlternative(name: info["name"] ?? candidate, version: "\(version)_\(info["revision"] ?? "0")", isPrebuilt: false)
+			}
+		}
+		return nil
 	}
 	
 }

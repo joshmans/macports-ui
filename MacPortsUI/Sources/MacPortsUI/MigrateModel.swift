@@ -82,13 +82,14 @@ final class MigrateModel: ObservableObject {
 		sheet = nil
 	}
 	
-	func confirmSwitch(_ preview: SwitchPreview) {
+	/// Queues the switch. Compiling is only allowed when `buildFromSource` is set.
+	func confirmSwitch(_ preview: SwitchPreview, buildFromSource: Bool = false) {
 		sheet = nil
 		let formulaNames = preview.groups.flatMap { $0.map(\.formula) }
 		let ports = preview.groups.flatMap { $0.map(\.port) }
-		activity.enqueue(title: "Switch \(preview.formulaCount) package\(preview.formulaCount == 1 ? "" : "s") to MacPorts",
+		activity.enqueue(title: "Switch \(preview.formulaCount) package\(preview.formulaCount == 1 ? "" : "s") to MacPorts\(buildFromSource ? ", compiling if needed" : "")",
 						 keys: Set(formulaNames + ports + ["@migrate"]), success: "Switch finished.", onFinish: { [weak self] in await self?.refresh() }) {
-			await HomebrewClient.executeSwitch(preview, onOutput: $0)
+			await HomebrewClient.executeSwitch(preview, buildFromSource: buildFromSource, cancellation: $0, onOutput: $1)
 		}
 	}
 	

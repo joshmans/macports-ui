@@ -17,6 +17,8 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 	/// MacPorts holds a lock while it works, so requests run one at a time.
 	private let queue = DispatchQueue(label: "com.otstechs.macportsui.helper.port")
 	
+	private let jobs = JobRegistry()
+	
 	// MARK: - Listener
 	
 	func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
@@ -35,13 +37,22 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 		reply(HelperConstants.protocolVersion)
 	}
 	
-	func runPort(arguments: [String], receiver: PortOutputReceiver, reply: @escaping (Int32, String) -> Void) {
+	func stop(token: String) {
+		guard let pid = jobs.stop(token) else { return }
+		DispatchQueue.global().async { ProcessTree.stop(pid) }
+	}
+	
+	func runPort(arguments: [String], token: String, receiver: PortOutputReceiver, reply: @escaping (Int32, String) -> Void) {
 		guard PortAction(arguments: arguments) != nil else {
 			reply(-1, "Rejected: not an allowed port action.")
 			return
 		}
 		
-		queue.async {
+		queue.async { [jobs] in
+			guard !jobs.isStopped(token) else {
+				reply(130, "Stopped before it ran.")
+				return
+			}
 			guard FileManager.default.isExecutableFile(atPath: portPath) else {
 				reply(-1, "MacPorts was not found at \(portPath).")
 				return
@@ -78,10 +89,55 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 				collected.append(data)
 				receiver.receive(output: String(decoding: data, as: UTF8.self))
 			}
+			// A request to stop may have arrived while the process was starting.
+			if jobs.started(token, pid: process.processIdentifier) {
+				DispatchQueue.global().async { ProcessTree.stop(process.processIdentifier) }
+			}
 			process.waitUntilExit()
-			finished.wait()
-			reply(process.terminationStatus, String(decoding: collected, as: UTF8.self))
+			jobs.finished()
+			if jobs.isStopped(token) {
+				// Do not wait for ever on a stray process that still holds the pipe.
+				_ = finished.wait(timeout: .now() + 15)
+				handle.readabilityHandler = nil
+				reply(process.terminationStatus == 0 ? 0 : 130, String(decoding: collected, as: UTF8.self))
+			} else {
+				finished.wait()
+				reply(process.terminationStatus, String(decoding: collected, as: UTF8.self))
+			}
 		}
+	}
+	
+}
+
+/// Which command is running, and which jobs have been told to stop.
+final class JobRegistry: @unchecked Sendable {
+	
+	private let lock = NSLock()
+	private var running: (token: String, pid: pid_t)?
+	private var stopped = Set<String>()
+	
+	func isStopped(_ token: String) -> Bool {
+		lock.lock(); defer { lock.unlock() }
+		return stopped.contains(token)
+	}
+	
+	/// Records a started process. Returns whether it should be stopped straight away.
+	func started(_ token: String, pid: pid_t) -> Bool {
+		lock.lock(); defer { lock.unlock() }
+		running = (token, pid)
+		return stopped.contains(token)
+	}
+	
+	func finished() {
+		lock.lock(); defer { lock.unlock() }
+		running = nil
+	}
+	
+	/// Marks the job as stopped. Returns the process to stop, if one is running for it.
+	func stop(_ token: String) -> pid_t? {
+		lock.lock(); defer { lock.unlock() }
+		stopped.insert(token)
+		return running?.token == token ? running?.pid : nil
 	}
 	
 }

@@ -141,7 +141,6 @@ extension PortsClient {
 	/// Build and test dependencies are left out, because an install from archives does not need them.
 	public static func planInstall(of name: String, version: String, revision: String, selection: VariantSelection) async -> InstallPlan {
 		await Task.detached(priority: .userInitiated) {
-			let port = MacPortsPackageChecker.portPath
 			let darwin = SystemInfo.darwinMajor
 			let arch = SystemInfo.machine
 			
@@ -155,52 +154,77 @@ extension PortsClient {
 				own = .unknown
 			}
 			
-			// `port rdeps` ignores variants, so ask `port deps` for the direct dependencies of the chosen variants and expand those.
 			guard PortAction.isValidPortName(name), selection.arguments.allSatisfy(PortAction.isValidVariant) else {
 				return InstallPlan(port: name, prebuilt: .unknown, missingDependencies: [], installedDependencies: 0)
 			}
-			let direct = MacPortsParser.parseDirectDependencies(CommandRunner.run(port, ["deps", name] + selection.arguments).output)
-			var tree = direct
-			if !direct.isEmpty {
-				let nested = MacPortsParser.parseDependencyTree(CommandRunner.run(port, ["rdeps", "--index", "--no-build", "--no-test"] + direct).output)
-				var seen = Set(direct)
-				tree += nested.filter { seen.insert($0).inserted }
-			}
-			let installedNames = Set(MacPortsParser.parseInstalled(CommandRunner.run(port, ["installed"]).output).filter(\.isActive).map(\.name))
-			let missing = tree.filter { !installedNames.contains($0) }
+			let (dependencies, installed) = MacPortsPackageChecker.dependencies(of: name, variants: selection.arguments)
 			
-			var dependencies = [PlannedDependency]()
-			if !missing.isEmpty {
-				let info = MacPortsParser.parseInfoBlocks(CommandRunner.run(port, ["info", "--index", "--name", "--version", "--revision"] + missing).output)
-				var versions = [String: (version: String, revision: String)]()
-				for block in info { if let n = block["name"], let v = block["version"] { versions[n] = (v, block["revision"] ?? "0") } }
-				
-				let lock = NSLock()
-				var found = [PlannedDependency?](repeating: nil, count: missing.count)
-				DispatchQueue.concurrentPerform(iterations: missing.count) { index in
-					let dependency = missing[index]
-					let known = versions[dependency]
-					var prebuilt: Bool?
-					if let known, let url = URL(string: "https://packages.macports.org/\(dependency)/"), let html = Network.get(url) {
-						prebuilt = MacPortsParser.newestArchiveVersion(inListing: html, port: dependency, darwin: darwin, arch: arch)
-							.map { MacPortsParser.archiveMatchesIndex(archiveVersion: $0, indexVersion: known.version, indexRevision: known.revision) } ?? false
-					}
-					let planned = PlannedDependency(name: dependency, version: known.map { "\($0.version)_\($0.revision)" } ?? "?", isPrebuilt: prebuilt)
-					lock.lock(); found[index] = planned; lock.unlock()
-				}
-				dependencies = found.compactMap { $0 }
-			}
-			
-			return InstallPlan(port: name, prebuilt: own, missingDependencies: dependencies, installedDependencies: tree.count - missing.count)
+			return InstallPlan(port: name, prebuilt: own, missingDependencies: dependencies, installedDependencies: installed)
 		}.value
 	}
 	
 	/// Installs a port with the given variant arguments. By default only prebuilt archives are used and the install fails instead of compiling.
-	public static func install(_ name: String, variants: [String], buildFromSource: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
+	public static func install(_ name: String, variants: [String], buildFromSource: Bool = false, cancellation: PortCancellation? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async -> ActionResult {
 		await Task.detached {
-			let result = MacPortsPackageChecker.install([name], variants: variants.joined(separator: " "), buildFromSource: buildFromSource, onOutput: onOutput)
+			let result = MacPortsPackageChecker.install([name], variants: variants.joined(separator: " "), buildFromSource: buildFromSource, cancellation: cancellation, onOutput: onOutput)
 			return ActionResult(status: result.status, output: result.output)
 		}.value
+	}
+	
+}
+
+extension MacPortsPackageChecker {
+	
+	/// The library and runtime dependencies of a port: those not installed yet, with whether each has an archive, and how many are already installed.
+	///
+	/// Pass the same `cache` for several ports so each dependency is only looked up once.
+	static func dependencies(of name: String, variants: [String] = [], cache: ArchiveCache = ArchiveCache()) -> (missing: [PlannedDependency], installed: Int) {
+		let darwin = SystemInfo.darwinMajor
+		let arch = SystemInfo.machine
+		
+		// `port rdeps` ignores variants, so ask `port deps` for the direct dependencies of the chosen variants and expand those.
+		let direct = MacPortsParser.parseDirectDependencies(CommandRunner.run(portPath, ["deps", name] + variants).output)
+		var tree = direct
+		if !direct.isEmpty {
+			let nested = MacPortsParser.parseDependencyTree(CommandRunner.run(portPath, ["rdeps", "--index", "--no-build", "--no-test"] + direct).output)
+			var seen = Set(direct)
+			tree += nested.filter { seen.insert($0).inserted }
+		}
+		let active = activePorts()
+		let missing = tree.filter { !active.contains($0) }
+		guard !missing.isEmpty else { return ([], tree.count) }
+		
+		let unknown = missing.filter { cache[$0] == nil }
+		if !unknown.isEmpty {
+			let info = MacPortsParser.parseInfoBlocks(CommandRunner.run(portPath, ["info", "--index", "--name", "--version", "--revision"] + unknown).output)
+			var versions = [String: (version: String, revision: String)]()
+			for block in info { if let n = block["name"], let v = block["version"] { versions[n] = (v, block["revision"] ?? "0") } }
+			
+			DispatchQueue.concurrentPerform(iterations: unknown.count) { index in
+				let dependency = unknown[index]
+				let known = versions[dependency]
+				var prebuilt: Bool?
+				if let known, let url = URL(string: "https://packages.macports.org/\(dependency)/"), let html = Network.get(url) {
+					prebuilt = MacPortsParser.newestArchiveVersion(inListing: html, port: dependency, darwin: darwin, arch: arch)
+						.map { MacPortsParser.archiveMatchesIndex(archiveVersion: $0, indexVersion: known.version, indexRevision: known.revision) } ?? false
+				}
+				cache[dependency] = PlannedDependency(name: dependency, version: known.map { "\($0.version)_\($0.revision)" } ?? "?", isPrebuilt: prebuilt)
+			}
+		}
+		return (missing.compactMap { cache[$0] }, tree.count - missing.count)
+	}
+	
+}
+
+/// Remembers what was found out about each dependency.
+final class ArchiveCache: @unchecked Sendable {
+	
+	private let lock = NSLock()
+	private var storage = [String: PlannedDependency]()
+	
+	subscript(name: String) -> PlannedDependency? {
+		get { lock.lock(); defer { lock.unlock() }; return storage[name] }
+		set { lock.lock(); defer { lock.unlock() }; storage[name] = newValue }
 	}
 	
 }

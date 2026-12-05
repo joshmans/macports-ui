@@ -27,7 +27,7 @@ struct OutdatedView: View {
 			Button("Cancel", role: .cancel) {}
 		} message: {
 			let names = awaitingConfirmation.filter { !$0.isPrebuilt }.map(\.name)
-			Text("No prebuilt archive for \(names.prefix(6).joined(separator: ", "))\(names.count > 6 ? " and \(names.count - 6) more" : ""). Compiling can take hours and can't be stopped once started. Dependencies without archives are compiled too, and MacPorts runs the build scripts as administrator.")
+			Text("No prebuilt archive for \(names.prefix(6).joined(separator: ", "))\(names.count > 6 ? " and \(names.count - 6) more" : ""). Compiling can take hours; you can stop it from Activity. Dependencies without archives are compiled too, and MacPorts runs the build scripts as administrator.")
 		}
 	}
 	

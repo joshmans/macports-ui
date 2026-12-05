@@ -9,14 +9,14 @@ import Foundation
 protocol PrivilegedPortRunner {
 	
 	/// Runs the actions in order and returns one result per action. Stops at the first action that cannot be run at all. Must not be called on the main thread.
-	func run(_ actions: [PortAction], onOutput: ((String) -> Void)?) -> [CommandRunner.Result]
+	func run(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: ((String) -> Void)?) -> [CommandRunner.Result]
 	
 }
 
 extension PrivilegedPortRunner {
 	
 	func run(_ actions: [PortAction]) -> [CommandRunner.Result] {
-		run(actions, onOutput: nil)
+		run(actions, cancellation: nil, onOutput: nil)
 	}
 	
 }
@@ -27,20 +27,47 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 	static let exitMarker = "@@PORT-EXIT:"
 	
 	/// The password prompt runs everything in one `osascript` call, so output can only be delivered at the end.
-	func run(_ actions: [PortAction], onOutput: ((String) -> Void)?) -> [CommandRunner.Result] {
+	///
+	/// The root shell cannot be signalled from here, so stopping works through a flag file that the script watches. Only its existence is looked at.
+	func run(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: ((String) -> Void)?) -> [CommandRunner.Result] {
 		let commands = actions.compactMap { action in
-			action.arguments.map { ([MacPortsPackageChecker.portPath] + $0).map(CommandRunner.shellQuote).joined(separator: " ") }
+			action.arguments.map { [MacPortsPackageChecker.portPath] + $0 }
 		}
 		guard commands.count == actions.count, !commands.isEmpty else {
 			return [CommandRunner.Result(status: -1, output: "Invalid port action.")]
 		}
 		
-		// One shell script, so there is one password prompt. Each step reports its exit status on its own marker line.
-		let script = commands.map { "\($0) 2>&1; echo \"\(Self.exitMarker)$?\"" }.joined(separator: "; ")
-		let combined = CommandRunner.runAsAdministrator("/bin/sh", ["-c", script])
+		let flag = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("macportsui-stop-\(cancellation?.token ?? UUID().uuidString)")
+		cancellation?.setHandler { FileManager.default.createFile(atPath: flag.path, contents: nil) }
+		defer {
+			cancellation?.setHandler(nil)
+			try? FileManager.default.removeItem(at: flag)
+		}
+		
+		let combined = CommandRunner.runAsAdministrator("/bin/sh", ["-c", Self.script(for: commands, stopFlag: flag.path)])
 		let results = Self.splitResults(combined.output, expected: commands.count, fallbackStatus: combined.status)
 		results.forEach { onOutput?($0.output + "\n") }
 		return results
+	}
+	
+	/// One shell script for all the commands, so there is one password prompt. Each step reports its exit status on its own marker line.
+	///
+	/// While a command runs, the script watches for the stop flag. When it appears, the command and everything it started are interrupted, then killed if they are still there ten seconds later, and the remaining commands are skipped.
+	static func script(for commands: [[String]], stopFlag: String) -> String {
+		let steps = commands.map { command in
+			"run_step \(command.map(CommandRunner.shellQuote).joined(separator: " ")); echo \"\(exitMarker)$?\""
+		}
+		return ([
+			"stop=\(CommandRunner.shellQuote(stopFlag))",
+			// Job control gives each command its own process group, and leaves it able to receive an interrupt.
+			"set -m",
+			// Silences the shell's own job notices. The commands send their errors to standard output.
+			"exec 2>/dev/null",
+			"tree() { echo $1; local child; for child in $(/usr/bin/pgrep -P $1); do tree $child; done; }",
+			"alive() { local p; for p in \"$@\"; do case $(/bin/ps -o stat= -p $p) in ''|Z*) ;; *) return 0;; esac; done; return 1; }",
+			"stop_tree() { local all=$(tree $1); kill -INT -- -$1 $all 2>/dev/null; local n=0; while [ $n -lt 10 ] && alive $all; do sleep 1; n=$((n+1)); done; kill -KILL -- -$1 $all 2>/dev/null; }",
+			"run_step() { if [ -e \"$stop\" ]; then echo 'Stopped before it ran.'; return 130; fi; \"$@\" 2>&1 & local pid=$!; while alive $pid; do if [ -e \"$stop\" ]; then stop_tree $pid; break; fi; sleep 1; done; wait $pid 2>/dev/null; }"
+		] + steps).joined(separator: "\n")
 	}
 	
 	/// Splits the combined output of a batch into one result per step.

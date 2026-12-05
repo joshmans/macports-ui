@@ -23,7 +23,7 @@ public enum HelperConstants {
 	public static let helperIdentifier = "com.otstechs.macportsui.helper"
 	
 	/// Bump when the protocol changes, so the app can tell an outdated helper from a current one.
-	public static let protocolVersion = "3"
+	public static let protocolVersion = "4"
 	
 	/// The code signing requirement a peer must satisfy: signed by the given team with the given identifier.
 	///
@@ -48,8 +48,11 @@ public enum HelperConstants {
 	/// The protocol version the helper implements.
 	func protocolVersion(reply: @escaping (String) -> Void)
 	
-	/// Runs `port` with the given arguments, if they are one of the allowed `PortAction` shapes. Output is sent to the receiver as it appears; the reply carries the exit status and the complete output.
-	func runPort(arguments: [String], receiver: PortOutputReceiver, reply: @escaping (Int32, String) -> Void)
+	/// Runs `port` with the given arguments, if they are one of the allowed `PortAction` shapes. Output is sent to the receiver as it appears; the reply carries the exit status and the complete output. The token names the job, for `stop`.
+	func runPort(arguments: [String], token: String, receiver: PortOutputReceiver, reply: @escaping (Int32, String) -> Void)
+	
+	/// Stops the command running for the token, and refuses to start any more for it. It can only ever affect commands the helper itself started.
+	func stop(token: String)
 	
 }
 
@@ -57,7 +60,7 @@ public enum HelperConstants {
 public func makePortHelperInterface() -> NSXPCInterface {
 	let interface = NSXPCInterface(with: PortHelperProtocol.self)
 	interface.setInterface(NSXPCInterface(with: PortOutputReceiver.self),
-						   for: #selector(PortHelperProtocol.runPort(arguments:receiver:reply:)), argumentIndex: 1, ofReply: false)
+						   for: #selector(PortHelperProtocol.runPort(arguments:token:receiver:reply:)), argumentIndex: 2, ofReply: false)
 	return interface
 }
 

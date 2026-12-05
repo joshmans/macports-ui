@@ -54,8 +54,8 @@ struct InstalledView: View {
 		} else if model.visible.isEmpty {
 			ContentUnavailableMessage(title: "No ports match", detail: nil, symbol: "magnifyingglass")
 		} else {
-			Table(model.visible, selection: $model.selection) {
-				TableColumn("Port") { port in
+			Table(model.visible, selection: $model.selection, sortOrder: $model.sortOrder) {
+				TableColumn("Port", value: \.name, comparator: .localizedStandard) { port in
 					HStack(spacing: 6) {
 						Text(port.name).fontWeight(.medium)
 						if !port.isActive { Text("inactive").font(.caption2).padding(.horizontal, 5).background(.orange.opacity(0.2), in: Capsule()) }
@@ -63,6 +63,14 @@ struct InstalledView: View {
 				}
 				TableColumn("Version") { Text($0.version).monospacedDigit() }
 				TableColumn("Variants") { Text($0.variants).foregroundStyle(.secondary).lineLimit(1) }
+				TableColumn("Size", value: \.sortableSize) { port in
+					if let size = port.size {
+						Text(byteText(size)).monospacedDigit()
+					} else {
+						Text(model.isMeasuring ? "…" : "—").foregroundStyle(.secondary)
+					}
+				}
+				.width(min: 70, ideal: 90)
 				TableColumn("Kind") { port in
 					HStack(spacing: 4) {
 						Label(port.isRequested ? "Requested" : "Dependency", systemImage: port.isRequested ? "person.fill" : "link")
@@ -84,7 +92,7 @@ struct InstalledView: View {
 	private var footer: some View {
 		HStack {
 			if model.isBusy { ProgressView().controlSize(.small) }
-			Text(summary).foregroundStyle(.secondary)
+			Text(summary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(summary)
 			Spacer()
 			Button("Remove Inactive Versions…") { model.pending = .removeInactive }
 				.disabled(model.isBusy || model.isRemovingInactive || model.inactiveCount == 0)
@@ -101,6 +109,11 @@ struct InstalledView: View {
 		let requested = ports.filter(\.isRequested).count
 		var text = "\(ports.count) installed · \(requested) requested · \(ports.count - requested) dependencies"
 		if model.inactiveCount > 0 { text += " · \(model.inactiveCount) old versions" }
+		if let total = model.totalSize {
+			text = "\(byteText(total)) in active ports · " + text
+		} else if model.isMeasuring {
+			text = "Measuring disk usage… · " + text
+		}
 		return text
 	}
 	
@@ -125,4 +138,13 @@ struct InstalledView: View {
 		}
 	}
 	
+}
+
+private func byteText(_ bytes: Int64) -> String {
+	ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+extension InstalledPort {
+	/// Ports without a measurement sort below every measured one.
+	var sortableSize: Int64 { size ?? -1 }
 }

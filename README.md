@@ -7,10 +7,10 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 ## Features
 
 - **Outdated:** see which ports have updates and upgrade them. Ports without a prebuilt archive can be compiled, after a confirmation.
-- **Installed:** browse what you have, with what each port is and what depends on it.
+- **Installed:** browse what you have, with disk usage, what each port is and what depends on it.
 - **Browse:** search the whole ports tree and install with a variant picker.
-- **Activity:** a queue of running and finished jobs with live output.
-- **Migrate:** move Homebrew formulae to MacPorts. Each port is installed prebuilt-only and verified before the Homebrew copy is removed.
+- **Activity:** a queue of running and finished jobs with live output. Running jobs can be stopped, and the history is kept between launches.
+- **Migrate:** move Homebrew formulae to MacPorts. Each port is installed and verified before the Homebrew copy is removed. Prebuilt archives are used unless you agree to compile.
 - **Privileged helper (optional):** a small background service so you aren't asked for your administrator password on every change.
 
 ## Requirements
@@ -64,9 +64,7 @@ swift test --package-path MacPortsUI
 
 ## Known limitations
 
-- The Homebrew switch has only been tested against a fake backend, not on a live Homebrew install.
-- Disk usage isn't shown yet.
-- Activity history isn't kept between launches, and running jobs can't be cancelled.
+- Disk usage counts the files of active ports, not old versions or downloaded archives.
 - Variants of dependencies can't be chosen, only those of the port you install.
 
 ## Layout

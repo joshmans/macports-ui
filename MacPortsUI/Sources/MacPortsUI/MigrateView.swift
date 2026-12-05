@@ -27,7 +27,7 @@ struct MigrateView: View {
 		}
 		.task { await model.loadIfNeeded() }
 		.sheet(item: $model.sheet) { sheet in
-			SwitchSheet(sheet: sheet, cancel: { model.cancelSwitch() }, confirm: { model.confirmSwitch($0) })
+			SwitchSheet(sheet: sheet, cancel: { model.cancelSwitch() }, confirm: { model.confirmSwitch($0, buildFromSource: $1) })
 		}
 	}
 	
@@ -35,7 +35,7 @@ struct MigrateView: View {
 	
 	private var header: some View {
 		HStack {
-			Text("Move outdated formulae to prebuilt MacPorts ports. Dependents move with them.")
+			Text("Move outdated formulae to MacPorts ports. Dependents move with them.")
 				.font(.callout).foregroundStyle(.secondary)
 			Spacer()
 			Toggle("Only with an equivalent", isOn: $model.onlySwitchable).toggleStyle(.checkbox)
@@ -51,7 +51,7 @@ struct MigrateView: View {
 			}.frame(maxWidth: .infinity, maxHeight: .infinity)
 		} else if model.visible.isEmpty {
 			ContentUnavailableMessage(title: (model.formulae ?? []).isEmpty ? "Everything in Homebrew is up to date" : "Nothing to move over",
-									  detail: (model.formulae ?? []).isEmpty ? nil : "None of the outdated formulae has a prebuilt MacPorts equivalent.", symbol: "checkmark.circle")
+									  detail: (model.formulae ?? []).isEmpty ? nil : "None of the outdated formulae has a MacPorts equivalent.", symbol: "checkmark.circle")
 		} else {
 			Table(model.visible, selection: $model.selection) {
 				TableColumn("Formula") { formula in
@@ -75,13 +75,16 @@ struct MigrateView: View {
 						HStack(spacing: 6) {
 							Text(PackageVersions.base(alternative.version)).monospacedDigit()
 							relationBadge(formula.alternativeRelation)
+							if !alternative.isPrebuilt {
+								Image(systemName: "hammer.fill").foregroundStyle(.orange)
+							}
 						}
-						.help("Port \(alternative.name)")
+						.help(alternative.isPrebuilt ? "Port \(alternative.name)" : "Port \(alternative.name) has no prebuilt archive, so switching compiles it")
 					} else {
 						Text("No equivalent").foregroundStyle(.secondary)
 					}
 				}
-				.width(min: 150, ideal: 180)
+				.width(min: 175, ideal: 190)
 			}
 		}
 	}
@@ -113,7 +116,9 @@ struct SwitchSheet: View {
 	
 	let sheet: MigrateModel.Sheet
 	let cancel: () -> Void
-	let confirm: (SwitchPreview) -> Void
+	let confirm: (_ preview: SwitchPreview, _ buildFromSource: Bool) -> Void
+	
+	@State private var confirmingSource: SwitchPreview?
 	
 	var body: some View {
 		VStack(alignment: .leading, spacing: 0) {
@@ -131,6 +136,16 @@ struct SwitchSheet: View {
 			}
 		}
 		.frame(width: 580, height: 440)
+		.confirmationDialog("Compile from source?", isPresented: Binding(get: { confirmingSource != nil }, set: { if !$0 { confirmingSource = nil } }), presenting: confirmingSource) { preview in
+			Button("Switch and Compile") { confirm(preview, true) }
+			Button("Cancel", role: .cancel) {}
+		} message: { preview in
+			Text("This compiles \(list(preview.wouldCompile)), and any build tools they need. It can take hours; you can stop it from Activity. MacPorts runs the build scripts as administrator.")
+		}
+	}
+	
+	private func list(_ names: [String]) -> String {
+		names.prefix(6).joined(separator: ", ") + (names.count > 6 ? " and \(names.count - 6) more" : "")
 	}
 	
 	private func review(_ preview: SwitchPreview) -> some View {
@@ -140,10 +155,14 @@ struct SwitchSheet: View {
 					Text(preview.canSwitch ? "Switch \(preview.formulaCount) package\(preview.formulaCount == 1 ? "" : "s") to MacPorts?" : "Nothing can be switched")
 						.font(.title3.bold())
 					if preview.canSwitch {
-						Text("Every MacPorts port is installed first, from prebuilt archives only. A Homebrew formula is uninstalled only after all ports of its group are confirmed installed, dependents first. Homebrew never removes anything else, and nothing is forced.")
+						Text("Every MacPorts port is installed first. A Homebrew formula is uninstalled only after all ports of its group are confirmed installed, dependents first. Homebrew never removes anything else, and nothing is forced.")
 							.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 						Text("MacPorts versions can be older than Homebrew's, and /opt/local/bin should come before /usr/local/bin on your PATH.")
 							.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+					}
+					if !preview.wouldCompile.isEmpty {
+						Label("No prebuilt archive for \(list(preview.wouldCompile)). \(preview.prebuiltGroupCount == 0 ? "Switching needs compiling." : "Prebuilt only moves \(preview.prebuiltGroupCount) of \(preview.groups.count) groups; the rest stay in Homebrew.")", systemImage: "hammer.fill")
+							.foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
 					}
 					if !preview.outdatedIndex.isEmpty {
 						Label("Your MacPorts index is out of date for \(preview.outdatedIndex.count) port\(preview.outdatedIndex.count == 1 ? "" : "s"), so their archives would not be found. It is refreshed first.", systemImage: "clock.badge.exclamationmark")
@@ -157,6 +176,9 @@ struct SwitchSheet: View {
 									if let version = entry.portVersion { Text(version).foregroundStyle(.secondary).monospacedDigit() }
 									if entry.isOlder { Text("older than your \(entry.installedVersion ?? "")").font(.caption).foregroundStyle(.orange) }
 									if entry.isPulledIn { Text("depends on your selection").font(.caption).foregroundStyle(.secondary) }
+									if let names = preview.compiles[entry.port] {
+										Image(systemName: "hammer.fill").foregroundStyle(.orange).help("Compiles \(names.joined(separator: ", "))")
+									}
 								}
 								.font(.callout)
 							}
@@ -178,9 +200,16 @@ struct SwitchSheet: View {
 			HStack {
 				Spacer()
 				Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-				Button("Switch") { confirm(preview) }
-					.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-					.disabled(!preview.canSwitch)
+				if preview.wouldCompile.isEmpty {
+					Button("Switch") { confirm(preview, false) }
+						.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+						.disabled(!preview.canSwitch)
+				} else {
+					Button("Switch and Compile…") { confirmingSource = preview }
+					Button("Switch Prebuilt Only") { confirm(preview, false) }
+						.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+						.disabled(preview.prebuiltGroupCount == 0)
+				}
 			}
 			.padding(14)
 		}

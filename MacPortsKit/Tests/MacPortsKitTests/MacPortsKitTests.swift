@@ -480,8 +480,11 @@ private final class FakeBackend: SwitchBackend, @unchecked Sendable {
 	
 	init(installable: Set<String>) { self.installable = installable }
 	
-	func runPortActions(_ actions: [PortAction], onOutput: @escaping (String) -> Void) {
+	var whileInstalling: (() -> Void)?
+	
+	func runPortActions(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: @escaping (String) -> Void) {
 		self.actions = actions
+		whileInstalling?()
 		for case .install(let ports, _, _) in actions { active.formUnion(ports.filter(installable.contains)) }
 		onOutput("port output\n")
 	}
@@ -561,11 +564,138 @@ final class SwitchExecutionTests: XCTestCase {
 		XCTAssertTrue(backend.removed.isEmpty)
 	}
 	
+	func testASwitchCompilesOnlyWhenAskedTo() {
+		let backend = FakeBackend(installable: ["a"])
+		_ = HomebrewClient.executeSwitchBlocking(preview([["a"]]), buildFromSource: true, backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.actions, [.install(ports: ["a"], variants: [], binaryOnly: false)])
+		XCTAssertEqual(backend.removed, ["a"])
+	}
+	
+	func testStoppingASwitchLeavesHomebrewAlone() {
+		let backend = FakeBackend(installable: ["a", "b"])
+		let cancellation = PortCancellation()
+		backend.whileInstalling = { cancellation.cancel() }
+		let result = HomebrewClient.executeSwitchBlocking(preview([["a"], ["b"]]), cancellation: cancellation, backend: backend, onOutput: nil)
+		XCTAssertEqual(backend.removed, [], "Even ports that finished installing keep their formula")
+		XCTAssertNotEqual(result.status, 0)
+		XCTAssertTrue(result.output.contains("Stopped."))
+	}
+	
+	func testCountsTheGroupsThatNeedNoCompiling() {
+		var plan = preview([["a"], ["b"]])
+		XCTAssertEqual(plan.prebuiltGroupCount, 2)
+		plan.compiles = ["b": ["b", "lib"]]
+		XCTAssertEqual(plan.prebuiltGroupCount, 1)
+		XCTAssertEqual(plan.wouldCompile, ["b", "lib"])
+	}
+	
+	func testCompileListHasThePortAndDependenciesWithoutArchives() {
+		let dependencies = [PlannedDependency(name: "x", version: "1", isPrebuilt: false), PlannedDependency(name: "y", version: "1", isPrebuilt: true), PlannedDependency(name: "z", version: "1", isPrebuilt: nil)]
+		XCTAssertEqual(HomebrewClient.compileList(port: "p", portIsPrebuilt: true, dependencies: dependencies), ["x"])
+		XCTAssertEqual(HomebrewClient.compileList(port: "p", portIsPrebuilt: false, dependencies: []), ["p"])
+	}
+	
 	func testStreamsOutputWhileRunning() {
 		let backend = FakeBackend(installable: ["a"])
 		let box = ForwardedBox()
 		_ = HomebrewClient.executeSwitchBlocking(preview([["a"]]), backend: backend, onOutput: { box.add($0) })
 		XCTAssertTrue(box.items.joined().contains("port output"))
 		XCTAssertTrue(box.items.joined().contains("Removing a from Homebrew"))
+	}
+}
+
+// MARK: - Disk usage and stopping
+
+final class DiskUsageAndStoppingTests: XCTestCase {
+	
+	func testParsesSpaceOutput() {
+		let output = """
+		13011769.0 B aom @3.15.3_0
+		Warning: Active version of autoconf-archive is not 2024.10.16_0 but 2026.11.11_1
+		3365067.0 B autoconf-archive @2026.11.11_1
+		4249854973.0 B total
+		"""
+		XCTAssertEqual(MacPortsParser.parseSpace(output), ["aom": 13_011_769, "autoconf-archive": 3_365_067])
+	}
+	
+	func testCancellationCallsTheHandlerOnceEvenIfSetLate() {
+		let early = PortCancellation()
+		var calls = 0
+		early.setHandler { calls += 1 }
+		early.cancel()
+		early.cancel()
+		XCTAssertEqual(calls, 1)
+		early.setHandler { calls += 10 }
+		XCTAssertEqual(calls, 11, "A command that starts after the request is stopped at once")
+	}
+	
+	func testStopsAProcessAndItsChildren() throws {
+		let process = Process()
+		process.executableURL = URL(fileURLWithPath: "/bin/sh")
+		process.arguments = ["-c", "/bin/sleep 60 & /bin/sh -c '/bin/sleep 60; true' & wait"]
+		try process.run()
+		Thread.sleep(forTimeInterval: 0.5)
+		let children = ProcessTree.descendants(of: process.processIdentifier)
+		XCTAssertEqual(children.count, 3)
+		ProcessTree.stop(process.processIdentifier, grace: 3)
+		process.waitUntilExit()
+		Thread.sleep(forTimeInterval: 0.2)
+		XCTAssertEqual(children.filter(ProcessTree.isRunning), [])
+	}
+	
+	/// Runs the script used with the password prompt, without administrator rights and with harmless commands.
+	private func runScript(_ commands: [[String]], stopAfter delay: TimeInterval?) -> (results: [CommandRunner.Result], seconds: TimeInterval) {
+		let flag = NSTemporaryDirectory() + "macportsui-test-\(UUID().uuidString)"
+		defer { try? FileManager.default.removeItem(atPath: flag) }
+		let script = PromptingPortRunner.script(for: commands, stopFlag: flag)
+		let done = expectation(description: "script")
+		var output = CommandRunner.Result(status: -1, output: "")
+		let started = Date()
+		DispatchQueue.global().async {
+			output = CommandRunner.run("/bin/sh", ["-c", script])
+			done.fulfill()
+		}
+		if let delay {
+			DispatchQueue.global().asyncAfter(deadline: .now() + delay) { FileManager.default.createFile(atPath: flag, contents: nil) }
+		}
+		wait(for: [done], timeout: 40)
+		return (PromptingPortRunner.splitResults(output.output, expected: commands.count, fallbackStatus: output.status), Date().timeIntervalSince(started))
+	}
+	
+	func testPromptScriptReportsEachStep() {
+		let run = runScript([["/bin/echo", "it's one"], ["/bin/sh", "-c", "echo two; exit 3"]], stopAfter: nil)
+		XCTAssertEqual(run.results.map(\.status), [0, 3])
+		XCTAssertEqual(run.results.map(\.output), ["it's one", "two"])
+	}
+	
+	func testPromptScriptStopsTheRunningCommandAndSkipsTheRest() {
+		let marker = "macportsui-\(UUID().uuidString)"
+		let run = runScript([["/bin/sh", "-c", "echo started; /bin/sh -c 'sleep 30; echo \(marker)'; echo finished"], ["/bin/echo", "never"]], stopAfter: 1.5)
+		XCTAssertLessThan(run.seconds, 20)
+		XCTAssertNotEqual(run.results[0].status, 0)
+		XCTAssertFalse(run.results[0].output.contains("finished"))
+		XCTAssertNotEqual(run.results[1].status, 0)
+		XCTAssertTrue(run.results[1].output.contains("Stopped before it ran."))
+		XCTAssertEqual(CommandRunnerProbe.processes(matching: marker), "")
+	}
+	
+	func testPromptScriptKillsACommandThatIgnoresTheInterrupt() {
+		let run = runScript([["/bin/sh", "-c", "trap '' INT; sleep 30"]], stopAfter: 1)
+		XCTAssertLessThan(run.seconds, 25)
+		XCTAssertNotEqual(run.results[0].status, 0)
+	}
+	
+}
+
+private enum CommandRunnerProbe {
+	static func processes(matching text: String) -> String {
+		var output = ""
+		let done = DispatchSemaphore(value: 0)
+		DispatchQueue.global().async {
+			output = CommandRunner.run("/usr/bin/pgrep", ["-f", text]).output
+			done.signal()
+		}
+		done.wait()
+		return output
 	}
 }
