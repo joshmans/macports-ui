@@ -114,6 +114,9 @@ public enum PortsClient {
 	
 	public static func openLoginItemsSettings() { PrivilegedHelper.openSystemSettings() }
 	
+	/// Removes a helper registered on a macOS version that no longer gets one.
+	public static func removeUnsupportedHelper() { PrivilegedHelper.removeUnsupportedRegistration() }
+	
 	/// Why a helper that was turned on is not being used, so that every change asks for the password. `nil` if all is well or it is off.
 	public static func helperProblem() async -> HelperProblem? {
 		await Task.detached {

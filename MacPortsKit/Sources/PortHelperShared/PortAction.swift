@@ -36,17 +36,19 @@ public enum PortAction: Equatable {
 	/// Names MacPorts treats as sets of ports (`port uninstall installed` removes everything). They are never a valid single port.
 	static let reservedNames: Set<String> = [
 		"all", "installed", "uninstalled", "active", "inactive", "actinact", "outdated", "obsolete",
-		"requested", "unrequested", "leaves", "rleaves", "current"
+		"requested", "unrequested", "leaves", "rleaves", "current",
+		// Operators: `port` reads `not installed` as every port that is not installed.
+		"not", "and", "or"
 	]
 	
 	/// Whether a name is safe to pass to the `port` command.
 	public static func isValidPortName(_ name: String) -> Bool {
-		!reservedNames.contains(name.lowercased()) && name.count <= 100 && name.range(of: "^[A-Za-z0-9][A-Za-z0-9._+-]*$", options: .regularExpression) != nil
+		!reservedNames.contains(name.lowercased()) && name.count <= 100 && name.range(of: "\\A[A-Za-z0-9][A-Za-z0-9._+-]*\\z", options: .regularExpression) != nil
 	}
 	
 	/// Whether a string is a single variant such as `+x11` or `-quartz`.
 	public static func isValidVariant(_ variant: String) -> Bool {
-		variant.count <= 60 && variant.range(of: "^[+-][A-Za-z0-9_]+$", options: .regularExpression) != nil
+		variant.count <= 60 && variant.range(of: "\\A[+-][A-Za-z0-9_]+\\z", options: .regularExpression) != nil
 	}
 	
 	

@@ -30,9 +30,7 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 	///
 	/// The root shell cannot be signalled from here, so stopping works through a flag file that the script watches. Only its existence is looked at.
 	func run(_ actions: [PortAction], cancellation: PortCancellation?, onOutput: ((String) -> Void)?) -> [CommandRunner.Result] {
-		let commands = actions.compactMap { action in
-			action.arguments.map { [MacPortsPackageChecker.portPath] + $0 }
-		}
+		let commands = Self.commands(for: actions)
 		guard commands.count == actions.count, !commands.isEmpty else {
 			return [CommandRunner.Result(status: -1, output: "Invalid port action.")]
 		}
@@ -55,6 +53,14 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 		return results
 	}
 	
+	/// The command for each valid action, with the same clean environment the helper uses.
+	static func commands(for actions: [PortAction]) -> [[String]] {
+		let environment = RootEnvironment.variables.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+		return actions.compactMap { action in
+			action.arguments.map { ["/usr/bin/env", "-i"] + environment + [MacPortsPackageChecker.portPath] + $0 }
+		}
+	}
+	
 	/// One shell script for all the commands, so there is one password prompt. Each step reports its exit status on its own marker line.
 	///
 	/// While a command runs, the script watches for the stop flag. When it appears, the command and everything it started are interrupted, then killed if they are still there ten seconds later, and the remaining commands are skipped.
@@ -63,6 +69,9 @@ struct PromptingPortRunner: PrivilegedPortRunner {
 			"run_step \(command.map(CommandRunner.shellQuote).joined(separator: " ")); echo \"\(exitMarker)$?\""
 		}
 		return ([
+			// The script runs as root, so it takes neither its search path nor its folder from the user.
+			"export PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+			"cd /",
 			"stop=\(CommandRunner.shellQuote(stopFlag))",
 			// Job control gives each command its own process group, and leaves it able to receive an interrupt.
 			"set -m",

@@ -342,8 +342,34 @@ final class MacPortsKitTests: XCTestCase {
 		XCTAssertNil(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: nil))
 		XCTAssertNil(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: ""))
 		XCTAssertNil(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: "abc\" or anchor apple"), "A team identifier must not be able to inject requirement syntax")
-		XCTAssertEqual(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: "ABCDE12345"),
-					   "anchor apple generic and identifier \"com.otstechs.macportsui\" and certificate leaf[subject.OU] = \"ABCDE12345\"")
+		let text = HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: "ABCDE12345")
+		XCTAssertEqual(text?.hasPrefix("anchor apple generic and identifier \"com.otstechs.macportsui\" and certificate leaf[subject.OU] = \"ABCDE12345\" and "), true)
+	}
+	
+	func testHelperRequirementRefusesEntitlementsThatLetOtherCodeIn() throws {
+		let text = try XCTUnwrap(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: "ABCDE12345", minimumBuild: "7"))
+		for entitlement in ["com.apple.security.get-task-allow", "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.disable-library-validation"] {
+			XCTAssertTrue(text.contains("!(entitlement[\"\(entitlement)\"] exists)"), entitlement)
+		}
+	}
+	
+	func testHelperIsOnlyOfferedWhereItsLaunchConstraintIsEnforced() {
+		XCTAssertFalse(HelperConstants.isSupported(OperatingSystemVersion(majorVersion: 13, minorVersion: 7, patchVersion: 0)))
+		XCTAssertTrue(HelperConstants.isSupported(OperatingSystemVersion(majorVersion: 14, minorVersion: 0, patchVersion: 0)))
+		XCTAssertTrue(HelperConstants.isSupported(OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)))
+	}
+	
+	func testPortNamesCannotBeExpressionsOrEndInALineBreak() {
+		for name in ["not", "and", "or", "NOT", "installed\n", "zlib\n", "zlib\r\n", "zlib\r", "zlib\u{2028}", "all\n"] {
+			XCTAssertFalse(PortAction.isValidPortName(name), name.debugDescription)
+			XCTAssertNil(PortAction(arguments: ["-N", "uninstall", name]), name.debugDescription)
+		}
+		for variant in ["+universal\n", "-x11\r\n", "+a\u{2028}"] {
+			XCTAssertFalse(PortAction.isValidVariant(variant), variant.debugDescription)
+		}
+		XCTAssertFalse(MacPortsParser.isValidVariantSelection("+x11\n+universal"))
+		XCTAssertTrue(PortAction.isValidPortName("nodejs22"))
+		XCTAssertTrue(PortAction.isValidPortName("orc"))
 	}
 	
 	func testHelperRequirementCanAskForAMinimumBuild() throws {
@@ -850,6 +876,21 @@ final class DiskUsageAndStoppingTests: XCTestCase {
 		}
 		wait(for: [done], timeout: 40)
 		return (PromptingPortRunner.splitResults(output.output, expected: commands.count, fallbackStatus: output.status), Date().timeIntervalSince(started))
+	}
+	
+	func testRootGetsNeitherTheUsersHomeNorTheirEnvironment() throws {
+		XCTAssertEqual(RootEnvironment.variables["HOME"], "/var/root")
+		let command = try XCTUnwrap(PromptingPortRunner.commands(for: [.selfUpdate]).first)
+		XCTAssertEqual(Array(command.prefix(2)), ["/usr/bin/env", "-i"])
+		XCTAssertTrue(command.contains("HOME=/var/root"))
+		XCTAssertEqual(Array(command.suffix(3)), [MacPortsPackageChecker.portPath, "-N", "selfupdate"])
+		
+		// The same prefix in front of a harmless command, with a variable of the caller's that must not get through.
+		setenv("MACPORTSUI_TEST_LEAK", "1", 1)
+		defer { unsetenv("MACPORTSUI_TEST_LEAK") }
+		let prefix = Array(command.dropLast(3))
+		let seen = runScript([prefix + ["/usr/bin/env"]], stopAfter: nil).results[0].output.split(separator: "\n")
+		XCTAssertEqual(Set(seen.map(String.init)), Set(RootEnvironment.variables.map { "\($0.key)=\($0.value)" }))
 	}
 	
 	func testPromptScriptReportsEachStep() {

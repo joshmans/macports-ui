@@ -61,7 +61,7 @@ extension MacPortsParser {
 	/// Whether the string is a valid variant selection such as `+x11 -quartz`.
 	static func isValidVariantSelection(_ string: String) -> Bool {
 		string.trimmingCharacters(in: .whitespaces).isEmpty
-		|| string.range(of: "^([+-][A-Za-z0-9_]+)( [+-][A-Za-z0-9_]+)*$", options: .regularExpression) != nil
+		|| string.range(of: "\\A([+-][A-Za-z0-9_]+)( [+-][A-Za-z0-9_]+)*\\z", options: .regularExpression) != nil
 	}
 	
 }

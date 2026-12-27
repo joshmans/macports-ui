@@ -1,4 +1,5 @@
 import SwiftUI
+import MacPortsKit
 
 @main
 struct MacPortsUIApp: App {
@@ -8,6 +9,7 @@ struct MacPortsUIApp: App {
 	@StateObject private var hidden: HiddenFormulae
 	
 	init() {
+		PortsClient.removeUnsupportedHelper()
 		let activity = ActivityModel(history: .standard)
 		_activity = StateObject(wrappedValue: activity)
 		_hidden = StateObject(wrappedValue: HiddenFormulae(defaults: .standard, activity: activity))

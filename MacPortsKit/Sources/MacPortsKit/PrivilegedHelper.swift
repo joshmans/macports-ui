@@ -38,11 +38,18 @@ enum PrivilegedHelper {
 	
 	// MARK: - Status
 	
+	static var isSupported: Bool {
+		HelperConstants.isSupported(ProcessInfo.processInfo.operatingSystemVersion)
+	}
+	
 	static var ownTeamIdentifier: String? { CodeSigning.ownTeamIdentifier }
 	
 	static var status: Status {
 		guard #available(macOS 13.0, *) else {
-			return .unavailable(reason: "Requires macOS 13 or later.")
+			return .unavailable(reason: "Requires macOS 14 or later.")
+		}
+		guard isSupported else {
+			return .unavailable(reason: "Requires macOS 14 or later. Changes ask for the administrator password.")
 		}
 		let plist = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchDaemons/\(HelperConstants.daemonPlistName)")
 		guard FileManager.default.fileExists(atPath: plist.path) else {
@@ -68,7 +75,7 @@ enum PrivilegedHelper {
 	
 	/// Registers the helper. If macOS needs the user's approval, the status becomes `requiresApproval`.
 	static func enable() throws {
-		guard #available(macOS 13.0, *) else { return }
+		guard #available(macOS 13.0, *), isSupported else { return }
 		UserDefaults.standard.set(true, forKey: optInKey)
 		let service = SMAppService.daemon(plistName: HelperConstants.daemonPlistName)
 		do {
@@ -84,6 +91,14 @@ enum PrivilegedHelper {
 		UserDefaults.standard.set(false, forKey: optInKey)
 		guard #available(macOS 13.0, *) else { return }
 		try? SMAppService.daemon(plistName: HelperConstants.daemonPlistName).unregister()
+	}
+	
+	/// Removes a helper that an earlier version of the app registered on a macOS version that no longer gets one.
+	static func removeUnsupportedRegistration() {
+		guard #available(macOS 13.0, *), !isSupported else { return }
+		let service = SMAppService.daemon(plistName: HelperConstants.daemonPlistName)
+		guard service.status == .enabled || service.status == .requiresApproval else { return }
+		disable()
 	}
 	
 	/// Opens System Settings on the Login Items page, where the helper can be approved.

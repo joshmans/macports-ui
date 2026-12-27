@@ -19,16 +19,28 @@ swift scripts/dmg-background.swift "$STAGE/.background/background.png"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 
+# The images are only ever mounted inside a folder no other user can enter.
+WORK="$(mktemp -d)"
+MNT="$WORK/mnt"
+CHECK="$WORK/check"
+mkdir "$MNT" "$CHECK"
+cleanup() {
+  hdiutil detach "$MNT" -quiet 2>/dev/null || true
+  hdiutil detach "$CHECK" -quiet 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
 echo "==> Creating disk image"
-hdiutil detach "/Volumes/$VOL" -quiet 2>/dev/null || true
 hdiutil create -srcfolder "$STAGE" -volname "$VOL" -fs HFS+ -format UDRW -ov "$RW" >/dev/null
-hdiutil attach "$RW" -noverify -noautoopen -quiet
+hdiutil attach "$RW" -mountpoint "$MNT" -owners on -noverify -noautoopen -quiet
 sleep 2
 
 echo "==> Laying out the window"
 osascript <<OSA
+set mountFolder to POSIX file "$MNT" as alias
 tell application "Finder"
-  tell disk "$VOL"
+  tell folder mountFolder
     open
     set current view of container window to icon view
     set toolbar visible of container window to false
@@ -50,11 +62,25 @@ tell application "Finder"
 end tell
 OSA
 sync
-hdiutil detach "/Volumes/$VOL" -quiet
+hdiutil detach "$MNT" -quiet
 
 echo "==> Compressing"
 hdiutil convert "$RW" -format UDZO -imagekey zlib-level=9 -o "$OUT" >/dev/null
 rm -rf "$RW" "$STAGE"
+
+# Check what is actually inside the finished image before putting a signature on it.
+echo "==> Verifying the image contents"
+fail() { echo "$1" >&2; rm -f "$OUT"; exit 1; }
+hdiutil attach "$OUT" -mountpoint "$CHECK" -readonly -nobrowse -noautoopen -quiet
+diff -r "$APP" "$CHECK/$VOL.app" >/dev/null || fail "The app in the image differs from $APP."
+[ "$(readlink "$CHECK/Applications")" = /Applications ] || fail "The Applications link in the image is wrong."
+codesign --verify --deep --strict "$CHECK/$VOL.app" || fail "The app in the image does not pass signature verification."
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  TEAM="$(sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p' <<<"$SIGN_IDENTITY")"
+  [ -n "$TEAM" ] || fail "SIGN_IDENTITY must end in the team identifier, like (ABCDE12345)."
+  codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$TEAM\"" "$CHECK/$VOL.app" || fail "The app in the image is not signed by team $TEAM."
+fi
+hdiutil detach "$CHECK" -quiet
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
   echo "==> Signing"

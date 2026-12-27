@@ -23,17 +23,34 @@ public enum HelperConstants {
 	public static let helperIdentifier = "com.otstechs.macportsui.helper"
 	
 	/// Bump when the protocol changes, so the app can tell an outdated helper from a current one.
-	public static let protocolVersion = "5"
+	public static let protocolVersion = "6"
 	
 	/// The oldest app build (`CFBundleVersion`) the helper talks to. Raise it when an older build should no longer be trusted.
 	public static let minimumAppBuild = "7"
+	
+	/// Whether the helper may be used on this version of macOS.
+	///
+	/// launchd enforces the `SpawnConstraint` that keeps anything else from being started as the helper from macOS 14 on.
+	public static func isSupported(_ version: OperatingSystemVersion) -> Bool {
+		version.majorVersion >= 14
+	}
+	
+	/// Entitlements that let other code get into a signed process. No peer may carry one.
+	static let forbiddenEntitlements = [
+		"com.apple.security.get-task-allow",
+		"com.apple.security.cs.allow-dyld-environment-variables",
+		"com.apple.security.cs.disable-library-validation",
+		"com.apple.security.cs.disable-executable-page-protection",
+		"com.apple.security.cs.allow-unsigned-executable-memory"
+	]
 	
 	/// The code signing requirement a peer must satisfy: signed by the given team with the given identifier.
 	///
 	/// Returns `nil` without a team identifier, which means ad-hoc signed builds never get privileged access.
 	public static func requirement(identifier: String, teamIdentifier: String?, minimumBuild: String? = nil) -> String? {
 		guard let team = teamIdentifier, team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else { return nil }
-		let signed = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+		let clean = forbiddenEntitlements.map { " and !(entitlement[\"\($0)\"] exists)" }.joined()
+		let signed = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\"" + clean
 		return minimumBuild.map { "\(signed) and info[CFBundleVersion] >= \"\($0)\"" } ?? signed
 	}
 	

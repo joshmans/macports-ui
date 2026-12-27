@@ -63,7 +63,7 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 			let process = Process()
 			process.executableURL = URL(fileURLWithPath: portPath)
 			process.arguments = arguments
-			process.environment = ["PATH": "/opt/local/bin:/opt/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/root", "LANG": "en_US.UTF-8"]
+			process.environment = RootEnvironment.variables
 			process.currentDirectoryURL = URL(fileURLWithPath: "/")
 			
 			let pipe = Pipe()
