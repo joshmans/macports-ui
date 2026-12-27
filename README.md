@@ -2,7 +2,7 @@
 
 A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt binaries, so most installs finish in seconds instead of compiling from source.
 
-**Status:** 0.9.7, a release candidate for 1.0.
+**Status:** 1.0.
 
 ## Features
 
@@ -15,12 +15,12 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 ## Requirements
 
-- macOS 13 or later
+- macOS 13 or later, on Apple Silicon or Intel
 - [MacPorts](https://www.macports.org/install.php) installed
 
 ## Install
 
-1. Download `MacPorts-UI-0.9.7.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
+1. Download `MacPorts-UI-1.0.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
 2. Open the DMG and drag **MacPorts UI** onto the **Applications** shortcut.
 3. Eject the DMG and launch MacPorts UI from Applications.
 

@@ -17,16 +17,28 @@ IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="com.otstechs.macportsui"
 HELPER_ID="$APP_ID.helper"
 APP="build/MacPorts UI.app"
-VERSION="0.9.7"   # 0.9 = release candidate; becomes 1.0 after testing and bugfixes
-BUILD="8"   # the helper refuses builds below HelperConstants.minimumAppBuild
+VERSION="1.0"
+BUILD="9"   # the helper refuses builds below HelperConstants.minimumAppBuild
 
-echo "==> Building ($CONFIG)"
-swift build --package-path MacPortsUI -c "$CONFIG"
-BIN="$(swift build --package-path MacPortsUI -c "$CONFIG" --show-bin-path)"
+# Release builds run natively on Intel and Apple Silicon. Debug builds are for this Mac only.
+if [ "$CONFIG" = release ]; then ARCHS=(x86_64 arm64); else ARCHS=("$(uname -m)"); fi
+
+# build_universal <package> <product> <output file>
+build_universal() {
+	local slices=() arch scratch
+	for arch in "${ARCHS[@]}"; do
+		scratch="build/$2-$arch"
+		swift build --package-path "$1" -c "$CONFIG" --product "$2" --arch "$arch" --scratch-path "$scratch"
+		slices+=("$(swift build --package-path "$1" -c "$CONFIG" --arch "$arch" --scratch-path "$scratch" --show-bin-path)/$2")
+	done
+	lipo -create "${slices[@]}" -output "$3"
+}
+
+echo "==> Building ($CONFIG: ${ARCHS[*]})"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "$BIN/MacPortsUI" "$APP/Contents/MacOS/MacPortsUI"
+build_universal MacPortsUI MacPortsUI "$APP/Contents/MacOS/MacPortsUI"
 echo "==> Rendering app icon"
 mkdir -p "$APP/Contents/Resources" build/AppIcon.iconset
 swift scripts/make-icon.swift build/icon-1024.png
@@ -57,14 +69,7 @@ OPTIONS=()
 if [ "$IDENTITY" != "-" ]; then
 	OPTIONS=(--options runtime --timestamp)
 	echo "==> Building privileged helper"
-	# Universal binary, so the helper matches the app on Intel and Apple Silicon.
-	HELPER_OUT="build/helper"
-	mkdir -p "$HELPER_OUT"
-	for ARCH in x86_64 arm64; do
-		swift build --package-path MacPortsKit -c "$CONFIG" --product MacPortsHelper --arch "$ARCH" --scratch-path "build/helper-$ARCH"
-	done
-	lipo -create "build/helper-x86_64/$CONFIG/MacPortsHelper" "build/helper-arm64/$CONFIG/MacPortsHelper" -output "$HELPER_OUT/$HELPER_ID"
-	cp "$HELPER_OUT/$HELPER_ID" "$APP/Contents/MacOS/$HELPER_ID"
+	build_universal MacPortsKit MacPortsHelper "$APP/Contents/MacOS/$HELPER_ID"
 	mkdir -p "$APP/Contents/Library/LaunchDaemons"
 	cp "Helper/$HELPER_ID.plist" "$APP/Contents/Library/LaunchDaemons/"
 	codesign --force "${OPTIONS[@]}" --sign "$IDENTITY" --identifier "$HELPER_ID" "$APP/Contents/MacOS/$HELPER_ID"
