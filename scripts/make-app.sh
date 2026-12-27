@@ -17,8 +17,8 @@ IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="com.otstechs.macportsui"
 HELPER_ID="$APP_ID.helper"
 APP="build/MacPorts UI.app"
-VERSION="1.0"
-BUILD="9"   # the helper refuses builds below HelperConstants.minimumAppBuild
+VERSION="1.0.1"
+BUILD="10"   # the helper refuses builds below HelperConstants.minimumAppBuild
 
 # Release builds run natively on Intel and Apple Silicon. Debug builds are for this Mac only.
 if [ "$CONFIG" = release ]; then ARCHS=(x86_64 arm64); else ARCHS=("$(uname -m)"); fi
