@@ -17,8 +17,8 @@ IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="com.otstechs.macportsui"
 HELPER_ID="$APP_ID.helper"
 APP="build/MacPorts UI.app"
-VERSION="0.9.5"   # 0.9 = release candidate; becomes 1.0 after testing and bugfixes
-BUILD="6"
+VERSION="0.9.6"   # 0.9 = release candidate; becomes 1.0 after testing and bugfixes
+BUILD="7"   # the helper refuses builds below HelperConstants.minimumAppBuild
 
 echo "==> Building ($CONFIG)"
 swift build --package-path MacPortsUI -c "$CONFIG"
@@ -68,6 +68,13 @@ if [ "$IDENTITY" != "-" ]; then
 	mkdir -p "$APP/Contents/Library/LaunchDaemons"
 	cp "Helper/$HELPER_ID.plist" "$APP/Contents/Library/LaunchDaemons/"
 	codesign --force "${OPTIONS[@]}" --sign "$IDENTITY" --identifier "$HELPER_ID" "$APP/Contents/MacOS/$HELPER_ID"
+	# Tell launchd to start nothing but this team's helper as this daemon.
+	TEAM="$(codesign -dvv "$APP/Contents/MacOS/$HELPER_ID" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+	[[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "The signing identity has no team identifier." >&2; exit 1; }
+	/usr/libexec/PlistBuddy -c "Add :SpawnConstraint dict" \
+		-c "Add :SpawnConstraint:team-identifier string $TEAM" \
+		-c "Add :SpawnConstraint:signing-identifier string $HELPER_ID" \
+		"$APP/Contents/Library/LaunchDaemons/$HELPER_ID.plist"
 fi
 
 echo "==> Signing app with: $IDENTITY"

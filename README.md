@@ -2,7 +2,7 @@
 
 A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt binaries, so most installs finish in seconds instead of compiling from source.
 
-**Status:** 0.9.5, a release candidate for 1.0.
+**Status:** 0.9.6, a release candidate for 1.0.
 
 ## Features
 
@@ -20,7 +20,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 ## Install
 
-1. Download `MacPorts-UI-0.9.5.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
+1. Download `MacPorts-UI-0.9.6.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
 2. Open the DMG and drag **MacPorts UI** onto the **Applications** shortcut.
 3. Eject the DMG and launch MacPorts UI from Applications.
 
@@ -30,7 +30,7 @@ The app is signed with a Developer ID and notarized by Apple, so it opens withou
 
 Without the helper, every install, upgrade or uninstall asks for your administrator password. To avoid that, open the helper settings (the shield button in the toolbar, or the app's Settings) and enable it. macOS will ask you to approve the background item in System Settings → General → Login Items.
 
-The helper only runs `install`, `upgrade`, `uninstall` and `selfupdate`. Because MacPorts runs port build scripts as root, only install ports you trust.
+The helper only works for administrators; other accounts are asked for an administrator's password. It only runs `install`, `upgrade`, `uninstall` and `selfupdate`. Because MacPorts runs port build scripts as root, only install ports you trust.
 
 ## Build from source
 
