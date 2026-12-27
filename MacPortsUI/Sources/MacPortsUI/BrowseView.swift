@@ -15,9 +15,11 @@ struct BrowseView: View {
 					Text("Loading the port catalog…").foregroundStyle(.secondary)
 				}.frame(maxWidth: .infinity, maxHeight: .infinity)
 			} else {
-				HSplitView {
-					list.frame(minWidth: 320)
-					detailPane.frame(minWidth: 280, idealWidth: 360)
+				// Not `HSplitView`: here it made both panes wider than the smallest window has room for, which pushed the sidebar off the edge.
+				HStack(spacing: 0) {
+					list.frame(minWidth: 320, maxWidth: .infinity)
+					Divider()
+					detailPane.frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
 				}
 			}
 		}
