@@ -15,6 +15,9 @@ final class ActivityJob: ObservableObject, Identifiable {
 		/// The app quit while the command was running, so how it ended is not known.
 		case interrupted
 		
+		/// Something the user changed in the app. No command ran.
+		case note
+		
 		var isActive: Bool { self == .queued || self == .running }
 	}
 	
@@ -47,7 +50,7 @@ final class ActivityJob: ObservableObject, Identifiable {
 	
 	typealias Command = (PortCancellation, @escaping @Sendable (String) -> Void) async -> ActionResult
 	
-	fileprivate init(title: String, keys: Set<String>, success: String, command: @escaping Command, onFinish: (() async -> Void)?) {
+	fileprivate init(title: String, keys: Set<String>, success: String, command: Command?, onFinish: (() async -> Void)?) {
 		self.id = UUID()
 		self.createdAt = Date()
 		self.title = title
@@ -137,6 +140,18 @@ final class ActivityModel: ObservableObject {
 		showNotice("Queued: \(title)")
 		processQueue()
 		return job
+	}
+	
+	/// Adds an entry for something that was done in the app itself. It leaves the selection alone, so it can be recorded from a job's own page.
+	func record(title: String, details: String) {
+		let entry = ActivityJob(title: title, keys: [], success: "", command: nil, onFinish: nil)
+		entry.status = .note
+		entry.log = details
+		entry.finishedAt = entry.createdAt
+		observe(entry)
+		jobs.append(entry)
+		if selectedJobID == nil { selectedJobID = entry.id }
+		save()
 	}
 	
 	/// Cancels a job that has not started, or asks a running one to stop.

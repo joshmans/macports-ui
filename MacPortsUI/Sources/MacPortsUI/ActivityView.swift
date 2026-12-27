@@ -56,6 +56,7 @@ struct ActivityRow: View {
 	private var subtitle: String {
 		switch job.status {
 		case .queued: return "Waiting"
+		case .note: return when(job.createdAt)
 		case .running: return job.isStopping ? "Stopping…" : "Running"
 		case .interrupted: return "Interrupted · \(when(job.startedAt ?? job.createdAt))"
 		case .cancelled:
@@ -88,6 +89,7 @@ struct StatusIcon: View {
 			case .cancelled: Image(systemName: "minus.circle").foregroundStyle(.secondary)
 			case .partial: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
 			case .interrupted: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+			case .note: Image(systemName: "note.text").foregroundStyle(.secondary)
 			}
 		}
 		.frame(width: 18)

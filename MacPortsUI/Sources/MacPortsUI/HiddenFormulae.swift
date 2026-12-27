@@ -12,9 +12,14 @@ final class HiddenFormulae: ObservableObject {
 	
 	private let defaults: UserDefaults?
 	
-	/// - Parameter defaults: Where the list is kept. Without it, nothing is saved.
-	init(defaults: UserDefaults? = nil) {
+	private let activity: ActivityModel?
+	
+	/// - Parameters:
+	///   - defaults: Where the list is kept. Without it, nothing is saved.
+	///   - activity: Where hiding and unhiding are recorded.
+	init(defaults: UserDefaults? = nil, activity: ActivityModel? = nil) {
 		self.defaults = defaults
+		self.activity = activity
 		reasons = defaults?.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
 	}
 	
@@ -23,13 +28,25 @@ final class HiddenFormulae: ObservableObject {
 	func contains(_ formula: String) -> Bool { reasons[formula] != nil }
 	
 	func hide(_ formulae: [HeldFormula]) {
-		for item in formulae { reasons[item.formula] = item.reason }
+		let added = formulae.filter { !contains($0.formula) }
+		guard !added.isEmpty else { return }
+		for item in added { reasons[item.formula] = item.reason }
 		save()
+		record("Hid", "from Migrate", added, "Not offered for migration until unhidden on the Migrate screen.")
 	}
 	
 	func unhide(_ formulae: [String]) {
-		for name in formulae { reasons[name] = nil }
+		let removed = formulae.sorted().compactMap { name in reasons[name].map { HeldFormula(formula: name, reason: $0) } }
+		guard !removed.isEmpty else { return }
+		for item in removed { reasons[item.formula] = nil }
 		save()
+		record("Unhid", "in Migrate", removed, "Offered for migration again. Each had been hidden for the reason shown.")
+	}
+	
+	private func record(_ verb: String, _ place: String, _ formulae: [HeldFormula], _ explanation: String) {
+		let subject = formulae.count == 1 ? formulae[0].formula : "\(formulae.count) formulae"
+		let list = formulae.map { "\($0.formula): \($0.reason)" }.joined(separator: "\n")
+		activity?.record(title: "\(verb) \(subject) \(place)", details: "\(explanation)\n\n\(list)")
 	}
 	
 	private func save() { defaults?.set(reasons, forKey: Self.defaultsKey) }

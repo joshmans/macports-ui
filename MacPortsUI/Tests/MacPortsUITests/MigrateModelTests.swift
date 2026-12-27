@@ -72,6 +72,27 @@ final class MigrateModelTests: XCTestCase {
 		XCTAssertEqual(model.visible.map(\.name), ["wget", "dotnet", "aom"])
 	}
 	
+	func testHidingAndUnhidingAreRecordedInActivity() {
+		let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+		defer { try? FileManager.default.removeItem(at: url) }
+		let activity = ActivityModel(history: ActivityHistory(url: url))
+		let hidden = HiddenFormulae(activity: activity)
+		let guile = HeldFormula(formula: "guile", reason: "it failed to compile")
+		
+		hidden.hide([guile, HeldFormula(formula: "cmocka", reason: "needed to build samba")])
+		hidden.hide([guile])
+		hidden.unhide(["guile", "never-hidden"])
+		hidden.unhide(["guile"])
+		
+		XCTAssertEqual(activity.jobs.map(\.title), ["Hid 2 formulae from Migrate", "Unhid guile in Migrate"], "doing nothing is not recorded")
+		XCTAssertTrue(activity.jobs[0].log.contains("guile: it failed to compile"))
+		XCTAssertTrue(activity.jobs[0].log.contains("cmocka: needed to build samba"))
+		XCTAssertEqual(activity.activeCount, 0)
+		XCTAssertEqual(activity.unseenFailures, 0)
+		XCTAssertEqual(activity.selectedJobID, activity.jobs[0].id, "the selection stays where it was")
+		XCTAssertEqual(ActivityModel(history: ActivityHistory(url: url)).jobs.map(\.status), [.note, .note])
+	}
+	
 	func testHiddenFormulaeAreRemembered() {
 		let suite = "macportsui-test-\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suite)!
