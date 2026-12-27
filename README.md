@@ -4,6 +4,24 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 **Status:** 1.0.
 
+## Screenshots
+
+**Installed:** every port with its size, and whether anything still needs it.
+
+![The Installed screen listing ports with version, variants, size and kind](docs/screenshots/installed.png)
+
+**Browse:** search the ports tree and see whether a port is prebuilt before installing it.
+
+![The Browse screen with search results and the details of one port](docs/screenshots/browse.png)
+
+**Migrate:** move outdated Homebrew formulae to MacPorts.
+
+![The Migrate screen comparing Homebrew and MacPorts versions](docs/screenshots/migrate.png)
+
+**Activity:** queued and finished jobs with their output.
+
+![The Activity screen with the job history and a log](docs/screenshots/activity.png)
+
 ## Features
 
 - **Outdated:** see which ports have updates and upgrade them. Ports without a prebuilt archive can be compiled, after a confirmation.
