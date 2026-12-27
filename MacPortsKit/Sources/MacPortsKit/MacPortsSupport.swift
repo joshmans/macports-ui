@@ -228,6 +228,16 @@ enum MacPortsPackageChecker {
 /// Minimal synchronous HTTP helpers for background threads.
 enum Network {
 	
+	/// Far more than any listing the app reads, and little enough to hold in memory.
+	static let maximumBytes = 10_000_000
+	
+	/// The request timeout only limits silences, so this limits a response that trickles in.
+	private static let session: URLSession = {
+		let configuration = URLSessionConfiguration.default
+		configuration.timeoutIntervalForResource = 60
+		return URLSession(configuration: configuration)
+	}()
+	
 	static func get(_ url: URL) -> String? {
 		fetch(url, method: "GET").flatMap { String(data: $0, encoding: .utf8) }
 	}
@@ -236,17 +246,45 @@ enum Network {
 		fetch(url, method: "HEAD") != nil
 	}
 	
-	private static func fetch(_ url: URL, method: String) -> Data? {
+	/// The body of a successful response, or `nil` if there is none or it is over the limit.
+	static func fetch(_ url: URL, method: String, limit: Int = maximumBytes, session: URLSession? = nil) -> Data? {
 		var request = URLRequest(url: url, timeoutInterval: 20)
 		request.httpMethod = method
-		var result: Data?
-		let semaphore = DispatchSemaphore(value: 0)
-		URLSession.shared.dataTask(with: request) { data, response, _ in
-			if (response as? HTTPURLResponse)?.statusCode == 200 { result = data ?? Data() }
-			semaphore.signal()
-		}.resume()
-		semaphore.wait()
-		return result
+		let response = BoundedResponse(limit: limit)
+		let task = (session ?? self.session).dataTask(with: request)
+		task.delegate = response
+		task.resume()
+		response.done.wait()
+		return response.result
+	}
+	
+}
+
+/// Collects one response, and gives up on it once it grows past the limit.
+private final class BoundedResponse: NSObject, URLSessionDataDelegate {
+	
+	let done = DispatchSemaphore(value: 0)
+	private(set) var result: Data?
+	private let limit: Int
+	private var body = Data()
+	private var isTooLarge = false
+	
+	init(limit: Int) { self.limit = limit }
+	
+	func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+		guard !isTooLarge else { return }
+		if body.count + data.count > limit {
+			isTooLarge = true
+			body = Data()
+			dataTask.cancel()
+		} else {
+			body.append(data)
+		}
+	}
+	
+	func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+		if error == nil, !isTooLarge, (task.response as? HTTPURLResponse)?.statusCode == 200 { result = body }
+		done.signal()
 	}
 	
 }

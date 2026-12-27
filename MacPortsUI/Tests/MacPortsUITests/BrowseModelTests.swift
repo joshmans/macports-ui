@@ -52,4 +52,12 @@ final class BrowseModelTests: XCTestCase {
 		XCTAssertNil(model.selection)
 	}
 	
+	func testOnlyWebAddressesBecomeLinks() {
+		XCTAssertNotNil(webURL("https://www.macports.org"))
+		XCTAssertNotNil(webURL("HTTP://example.org/page"))
+		for other in ["httpfoo://example.org", "file:///etc/passwd", "ssh://example.org", "example.org", ""] {
+			XCTAssertNil(webURL(other), other)
+		}
+	}
+	
 }

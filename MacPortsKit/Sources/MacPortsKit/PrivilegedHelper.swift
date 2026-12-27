@@ -51,6 +51,9 @@ enum PrivilegedHelper {
 		guard HelperConstants.requirement(identifier: HelperConstants.helperIdentifier, teamIdentifier: ownTeamIdentifier) != nil else {
 			return .unavailable(reason: "This build is not signed with a developer team.")
 		}
+		guard UserAccounts.isAdministrator(getuid()) else {
+			return .unavailable(reason: "Only administrators can use the helper. Changes ask for an administrator's name and password.")
+		}
 		
 		switch SMAppService.daemon(plistName: HelperConstants.daemonPlistName).status {
 		case .enabled: return .enabled

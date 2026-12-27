@@ -3,7 +3,7 @@
 //  MacPortsHelper
 //
 //  A privileged helper that runs a small allow-list of MacPorts commands for MacPorts UI.
-//  It runs as root under launchd, accepts connections only from the app signed by the same team,
+//  It runs as root under launchd, accepts connections only from the app signed by the same team and run by an administrator,
 //  and re-validates every request, so it can never be used to run anything but those commands.
 //
 
@@ -22,8 +22,10 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 	// MARK: - Listener
 	
 	func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-		// Only the app, signed by the same team as this helper, may connect.
-		guard let requirement = HelperConstants.requirement(identifier: HelperConstants.appIdentifier, teamIdentifier: CodeSigning.ownTeamIdentifier) else { return false }
+		// Only administrators: the helper stands in for typing an administrator password.
+		guard UserAccounts.isAdministrator(connection.effectiveUserIdentifier) else { return false }
+		// And only through the app, signed by the same team as this helper.
+		guard let requirement = HelperConstants.requirement(identifier: HelperConstants.appIdentifier, teamIdentifier: CodeSigning.ownTeamIdentifier, minimumBuild: HelperConstants.minimumAppBuild) else { return false }
 		connection.setCodeSigningRequirement(requirement)
 		connection.exportedInterface = makePortHelperInterface()
 		connection.exportedObject = self
@@ -76,34 +78,17 @@ final class HelperService: NSObject, NSXPCListenerDelegate, PortHelperProtocol {
 			}
 			
 			// Send output to the app as it arrives and keep the complete text for the reply.
-			let handle = pipe.fileHandleForReading
-			let finished = DispatchSemaphore(value: 0)
-			var collected = Data()
-			handle.readabilityHandler = { handle in
-				let data = handle.availableData
-				if data.isEmpty {
-					handle.readabilityHandler = nil
-					finished.signal()
-					return
-				}
-				collected.append(data)
-				receiver.receive(output: String(decoding: data, as: UTF8.self))
-			}
+			let collector = PipeCollector(pipe) { receiver.receive(output: String(decoding: $0, as: UTF8.self)) }
 			// A request to stop may have arrived while the process was starting.
 			if jobs.started(token, pid: process.processIdentifier) {
 				DispatchQueue.global().async { ProcessTree.stop(process.processIdentifier) }
 			}
 			process.waitUntilExit()
 			jobs.finished()
-			if jobs.isStopped(token) {
-				// Do not wait for ever on a stray process that still holds the pipe.
-				_ = finished.wait(timeout: .now() + 15)
-				handle.readabilityHandler = nil
-				reply(process.terminationStatus == 0 ? 0 : 130, String(decoding: collected, as: UTF8.self))
-			} else {
-				finished.wait()
-				reply(process.terminationStatus, String(decoding: collected, as: UTF8.self))
-			}
+			// The wait is limited, so a stray process that still holds the pipe cannot block later requests.
+			let output = String(decoding: collector.finish(timeout: 15), as: UTF8.self)
+			let status = process.terminationStatus
+			reply(jobs.isStopped(token) && status != 0 ? 130 : status, output)
 		}
 	}
 	

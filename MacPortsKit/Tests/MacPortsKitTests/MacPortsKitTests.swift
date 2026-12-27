@@ -346,6 +346,63 @@ final class MacPortsKitTests: XCTestCase {
 					   "anchor apple generic and identifier \"com.otstechs.macportsui\" and certificate leaf[subject.OU] = \"ABCDE12345\"")
 	}
 	
+	func testHelperRequirementCanAskForAMinimumBuild() throws {
+		let text = try XCTUnwrap(HelperConstants.requirement(identifier: "com.otstechs.macportsui", teamIdentifier: "ABCDE12345", minimumBuild: "7"))
+		XCTAssertTrue(text.hasSuffix(" and info[CFBundleVersion] >= \"7\""))
+		var requirement: SecRequirement?
+		XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &requirement), errSecSuccess)
+	}
+	
+	func testTheAppBeingBuiltMeetsTheMinimumBuild() throws {
+		let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..").standardizedFileURL
+		let script = try String(contentsOf: root.appendingPathComponent("scripts/make-app.sh"), encoding: .utf8)
+		let line = try XCTUnwrap(script.split(separator: "\n").first { $0.hasPrefix("BUILD=") })
+		let build = try XCTUnwrap(Int(line.split(separator: "\"")[1]))
+		XCTAssertGreaterThanOrEqual(build, try XCTUnwrap(Int(HelperConstants.minimumAppBuild)))
+	}
+	
+	func testOnlyAdministratorsCount() {
+		XCTAssertTrue(UserAccounts.isAdministrator(0))
+		XCTAssertFalse(UserAccounts.isAdministrator(uid_t(bitPattern: -2)), "nobody is not an administrator")
+		XCTAssertFalse(UserAccounts.isAdministrator(987_654), "an account that does not exist")
+	}
+	
+	func testOutputIsCollectedWhenTheCommandEnds() throws {
+		let pipe = Pipe()
+		let process = Process()
+		process.executableURL = URL(fileURLWithPath: "/bin/echo")
+		process.arguments = ["hello"]
+		process.standardOutput = pipe
+		try process.run()
+		let collector = PipeCollector(pipe) { _ in }
+		process.waitUntilExit()
+		XCTAssertEqual(String(decoding: collector.finish(timeout: 10), as: UTF8.self), "hello\n")
+	}
+	
+	func testAStrayProcessHoldingThePipeDoesNotBlock() throws {
+		let pipe = Pipe()
+		let process = Process()
+		process.executableURL = URL(fileURLWithPath: "/bin/sh")
+		process.arguments = ["-c", "echo hello; /bin/sleep 5 &"]
+		process.standardOutput = pipe
+		try process.run()
+		let collector = PipeCollector(pipe) { _ in }
+		process.waitUntilExit()
+		let start = Date()
+		XCTAssertEqual(String(decoding: collector.finish(timeout: 0.5), as: UTF8.self), "hello\n")
+		XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+	}
+	
+	func testResponsesOverTheLimitAreDropped() throws {
+		let configuration = URLSessionConfiguration.ephemeral
+		configuration.protocolClasses = [StubServer.self]
+		let session = URLSession(configuration: configuration)
+		let url = try XCTUnwrap(URL(string: "https://example.invalid/100"))
+		XCTAssertEqual(Network.fetch(url, method: "GET", limit: 100, session: session)?.count, 100)
+		XCTAssertNil(Network.fetch(url, method: "GET", limit: 99, session: session))
+		XCTAssertNil(Network.fetch(try XCTUnwrap(URL(string: "https://example.invalid/missing")), method: "GET", session: session))
+	}
+	
 	func testHelperIsUnavailableInUnsignedBuilds() {
 		guard case .unavailable = PrivilegedHelper.status else { return XCTFail("The test host has no embedded helper") }
 	}
@@ -973,6 +1030,23 @@ final class FailureTests: XCTestCase {
 		XCTAssertEqual(result.summary, Failures.promptCancelledMessage)
 		XCTAssertFalse(result.output.contains("did not install"))
 		XCTAssertTrue(backend.removed.isEmpty)
+	}
+	
+}
+
+/// Answers with as many bytes as the last part of the address says, or "not found".
+private final class StubServer: URLProtocol {
+	
+	override class func canInit(with request: URLRequest) -> Bool { true }
+	override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+	override func stopLoading() {}
+	
+	override func startLoading() {
+		let count = Int(request.url?.lastPathComponent ?? "")
+		let response = HTTPURLResponse(url: request.url!, statusCode: count == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!
+		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+		client?.urlProtocol(self, didLoad: Data(count: count ?? 0))
+		client?.urlProtocolDidFinishLoading(self)
 	}
 	
 }

@@ -179,7 +179,7 @@ struct PortDetailView: View {
 		Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
 			if !detail.categories.isEmpty { fact("Categories", detail.categories.joined(separator: ", ")) }
 			if let license = detail.license { fact("License", license) }
-			if let homepage = detail.homepage, let url = URL(string: homepage), url.scheme?.hasPrefix("http") == true {
+			if let homepage = detail.homepage, let url = webURL(homepage) {
 				GridRow {
 					Text("Homepage").foregroundStyle(.secondary)
 					Link(homepage, destination: url).lineLimit(1)
@@ -195,4 +195,10 @@ struct PortDetailView: View {
 		}
 	}
 	
+}
+
+/// The address as a link, only for web pages: the text comes from the ports tree, and other schemes open other apps.
+func webURL(_ text: String) -> URL? {
+	guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+	return url
 }

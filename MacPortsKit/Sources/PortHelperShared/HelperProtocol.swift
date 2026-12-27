@@ -23,14 +23,18 @@ public enum HelperConstants {
 	public static let helperIdentifier = "com.otstechs.macportsui.helper"
 	
 	/// Bump when the protocol changes, so the app can tell an outdated helper from a current one.
-	public static let protocolVersion = "4"
+	public static let protocolVersion = "5"
+	
+	/// The oldest app build (`CFBundleVersion`) the helper talks to. Raise it when an older build should no longer be trusted.
+	public static let minimumAppBuild = "7"
 	
 	/// The code signing requirement a peer must satisfy: signed by the given team with the given identifier.
 	///
 	/// Returns `nil` without a team identifier, which means ad-hoc signed builds never get privileged access.
-	public static func requirement(identifier: String, teamIdentifier: String?) -> String? {
+	public static func requirement(identifier: String, teamIdentifier: String?, minimumBuild: String? = nil) -> String? {
 		guard let team = teamIdentifier, team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil else { return nil }
-		return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+		let signed = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+		return minimumBuild.map { "\(signed) and info[CFBundleVersion] >= \"\($0)\"" } ?? signed
 	}
 	
 }
