@@ -19,7 +19,8 @@ struct HelperBanner: View {
 		HStack(spacing: 10) {
 			Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
 			VStack(alignment: .leading, spacing: 2) {
-				Text(message).fixedSize(horizontal: false, vertical: true)
+				// Not `fixedSize`: in a split view that measures the text at almost no width, and the banner pushes the window's content out of sight.
+				Text(message).lineLimit(3)
 				if let error { Text(error).font(.caption).foregroundStyle(.red) }
 			}
 			Spacer()
