@@ -2,7 +2,7 @@
 
 A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt binaries, so most installs finish in seconds instead of compiling from source.
 
-**Status:** 1.0.1.
+**Status:** 1.0.2.
 
 ## Screenshots
 
@@ -29,7 +29,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 - **Browse:** search the whole ports tree and install with a variant picker.
 - **Activity:** a queue of running and finished jobs with live output. Running jobs can be stopped, and the history is kept between launches. Hiding or unhiding a formula is logged there too.
 - **Migrate:** move Homebrew formulae to MacPorts. Each port is installed and verified before the Homebrew copy is removed. Prebuilt archives are used unless you agree to compile. Formulae that Homebrew would refuse to remove are found before anything is installed, and ones that can't move can be hidden. The preview shows how much of your selection can move and what holds back the rest, and matches formulae that MacPorts calls something else.
-- **Privileged helper (optional):** a small background service so you aren't asked for your administrator password on every change.
+- **Privileged helper (optional, macOS 14 or later):** a small background service so you aren't asked for your administrator password on every change.
 
 ## Requirements
 
@@ -38,7 +38,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 ## Install
 
-1. Download `MacPorts-UI-1.0.1.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
+1. Download `MacPorts-UI-1.0.2.dmg` from the [latest release](https://github.com/joshmans/macports-ui/releases/latest).
 2. Open the DMG and drag **MacPorts UI** onto the **Applications** shortcut.
 3. Eject the DMG and launch MacPorts UI from Applications.
 
@@ -48,7 +48,7 @@ The app is signed with a Developer ID and notarized by Apple, so it opens withou
 
 Without the helper, every install, upgrade or uninstall asks for your administrator password. To avoid that, open the helper settings (the shield button in the toolbar, or the app's Settings) and enable it. macOS will ask you to approve the background item in System Settings → General → Login Items.
 
-The helper only works for administrators; other accounts are asked for an administrator's password. It only runs `install`, `upgrade`, `uninstall` and `selfupdate`. Because MacPorts runs port build scripts as root, only install ports you trust.
+The helper needs macOS 14 or later; on macOS 13 every change asks for the password. It only works for administrators; other accounts are asked for an administrator's password. It only runs `install`, `upgrade`, `uninstall` and `selfupdate`. Because MacPorts runs port build scripts as root, only install ports you trust.
 
 ## Build from source
 
