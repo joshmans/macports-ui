@@ -4,6 +4,10 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 **Status:** 1.0.2.
 
+This is an independent project. It is not part of, or endorsed by, the MacPorts Project.
+
+The code was written with AI help.
+
 ## Screenshots
 
 **Installed:** every port with its size, and whether anything still needs it.
