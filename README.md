@@ -6,7 +6,7 @@ A native macOS app for [MacPorts](https://www.macports.org). It prefers prebuilt
 
 This is an independent project. It is not part of, or endorsed by, the MacPorts Project.
 
-The code was written with AI help.
+The code was written with AI help. [Cloudflare's security audit skill](https://github.com/cloudflare/security-audit-skill) has been run on it twice. That is an automated review, not a review by a person.
 
 ## Screenshots
 
